@@ -129,3 +129,11 @@ body {
     background: none;
   }
 }
+
+/* Workout: the rep counter pops when a rep is counted. */
+@keyframes rep-pop {
+  0% { transform: scale(1.45); color: #22E58A; }
+  100% { transform: scale(1); }
+}
+.rep-pop { animation: rep-pop 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.2); display: inline-block; }
+@media (prefers-reduced-motion: reduce) { .rep-pop { animation: none; } }
