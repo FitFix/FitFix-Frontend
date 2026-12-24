@@ -73,7 +73,7 @@ export default function MyPlanScreen({ navigation }) {
             d.exercises.map((ex) => (
               <View key={ex.exerciseId} style={styles.exRow}>
                 <Text style={styles.exName}>{ex.name}</Text>
-                <Text style={styles.exSets}>{ex.sets}×{ex.reps}</Text>
+                <Text style={styles.exSets}>{ex.kind === 'cardio' ? ex.reps : `${ex.sets}×${ex.reps}`}</Text>
               </View>
             ))
           ) : (

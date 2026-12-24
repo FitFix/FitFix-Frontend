@@ -12,6 +12,9 @@ const todayName = () => new Date().toLocaleDateString('en-US', { weekday: 'long'
 const localDate = (d = new Date()) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const doneKey = () => `ffx-done-${localDate()}`;
+// Short prescription for the narrow column: "3×8–12", "2×10–15/side", "30 min".
+const shortRx = (ex) => (ex.kind === 'cardio' ? `${ex.minutes} min`
+  : `${ex.sets}×${String(ex.reps).replace(' each side', '/side').replace(/ s$/, 's')}`);
 
 export default function TodayCard({ plan, className = '' }) {
   const navigate = useNavigate();
@@ -39,7 +42,8 @@ export default function TodayCard({ plan, className = '' }) {
           <div className="p-2 bg-accent/10 rounded-lg text-accent"><CalendarDays size={20} /></div>
           <div>
             <p className="text-xs uppercase tracking-wider text-accent font-semibold">Today · {today}</p>
-            <h2 className="text-xl font-bold">{isTraining ? `${w.type} day` : 'Rest day'}</h2>
+            <h2 className="text-xl font-bold">{isTraining ? `${w.type} day` : 'Rest day'}{isTraining && w.optional && <span className="text-xs font-medium text-gray-400"> (optional)</span>}</h2>
+            {isTraining && w.durationMin ? <p className="text-xs text-gray-400">{w.durationMin} min incl. {w.warmupMin}-min warm-up · {w.intensity} effort</p> : null}
           </div>
         </div>
         {isTraining && (
@@ -56,20 +60,23 @@ export default function TodayCard({ plan, className = '' }) {
           <div className="flex items-center gap-2 mb-2 text-sm font-bold text-gray-300"><Dumbbell size={16} className="text-accent" /> Workout</div>
           {isTraining ? (
             <>
-              <div className="grid grid-cols-[1fr_3.5rem_3.5rem_2rem_2rem] gap-2 text-[10px] uppercase tracking-wider text-gray-500 pb-1 border-b border-white/5">
-                <span>Exercise</span><span className="text-right">Sets</span><span className="text-right">Kcal</span><span className="text-center">Cam</span><span className="text-center">Done</span>
+              <div className="grid grid-cols-[1fr_2rem_2rem] sm:grid-cols-[1fr_5.5rem_2.5rem_2rem_2rem] gap-2 text-[10px] uppercase tracking-wider text-gray-500 pb-1 border-b border-white/5">
+                <span>Exercise</span><span className="hidden sm:block text-right">Sets</span><span className="hidden sm:block text-right">Kcal</span><span className="text-center">Cam</span><span className="text-center">Done</span>
               </div>
               <div className="divide-y divide-white/5">
                 {w.exercises.map((ex) => {
                   const isDone = done.has(ex.exerciseId);
                   return (
-                    <div key={ex.exerciseId} className="grid grid-cols-[1fr_3.5rem_3.5rem_2rem_2rem] items-center gap-2 py-1.5 text-sm">
-                      <span className={`truncate ${isDone ? 'text-gray-500 line-through' : 'text-gray-200'}`}>{ex.name}</span>
-                      <span className="text-gray-400 text-right tabular-nums">{ex.sets}×{ex.reps}</span>
-                      <span className={`text-right tabular-nums text-xs ${isDone ? 'text-accent font-semibold' : 'text-gray-500'}`}>{ex.calories != null ? `${ex.calories}` : '—'}</span>
+                    <div key={ex.exerciseId} className="grid grid-cols-[1fr_2rem_2rem] sm:grid-cols-[1fr_5.5rem_2.5rem_2rem_2rem] items-center gap-2 py-1.5 text-sm">
+                      <span className="min-w-0">
+                        <span className={`block truncate ${isDone ? 'text-gray-500 line-through' : 'text-gray-200'}`}>{ex.name}</span>
+                        <span className="sm:hidden block text-xs text-gray-500 tabular-nums">{shortRx(ex)}{ex.calories != null ? ` · ${ex.calories} kcal` : ''}</span>
+                      </span>
+                      <span className="hidden sm:block text-gray-400 text-right tabular-nums text-xs">{shortRx(ex)}</span>
+                      <span className={`hidden sm:block text-right tabular-nums text-xs ${isDone ? 'text-accent font-semibold' : 'text-gray-500'}`}>{ex.calories != null ? `${ex.calories}` : '—'}</span>
                       <span className="flex justify-center">
-                        {ex.hasPose ? (
-                          <button onClick={() => navigate(`/workout/${ex.exerciseId}`)} title="Train with live form correction" className="text-accent hover:scale-110 transition-transform"><Camera size={16} /></button>
+                        {ex.cameraId ? (
+                          <button onClick={() => navigate(`/workout/${ex.cameraId}`)} title="Train with live rep counting and form correction" aria-label={`Track ${ex.name} with the camera`} className="text-accent hover:scale-110 transition-transform"><Camera size={16} /></button>
                         ) : <span className="text-gray-700">·</span>}
                       </span>
                       <span className="flex justify-center">
@@ -96,14 +103,17 @@ export default function TodayCard({ plan, className = '' }) {
           </div>
           {di ? (
             <>
-              <div className="grid grid-cols-[5.5rem_1fr_3rem] gap-2 text-[10px] uppercase tracking-wider text-gray-500 pb-1 border-b border-white/5">
-                <span>Meal</span><span>Dish</span><span className="text-right">Kcal</span>
+              <div className="grid grid-cols-[1fr_3rem] sm:grid-cols-[6.5rem_1fr_3rem] gap-2 text-[10px] uppercase tracking-wider text-gray-500 pb-1 border-b border-white/5">
+                <span className="hidden sm:block">Meal</span><span>Dish</span><span className="text-right">Kcal</span>
               </div>
               <div className="divide-y divide-white/5">
                 {di.meals.map((m, i) => (
-                  <div key={i} className="grid grid-cols-[5.5rem_1fr_3rem] items-center gap-2 py-1.5 text-sm">
-                    <span className="text-[11px] uppercase tracking-wider text-gray-500">{m.slot}</span>
-                    <span className="text-gray-200 truncate">{m.name}</span>
+                  <div key={i} className="grid grid-cols-[1fr_3rem] sm:grid-cols-[6.5rem_1fr_3rem] items-center gap-2 py-1.5 text-sm">
+                    <span className="hidden sm:block text-[11px] uppercase tracking-wider text-gray-500 leading-tight">{m.time ? `${m.time} ` : ''}{m.label || m.slot}</span>
+                    <span className="min-w-0">
+                      <span className="sm:hidden block text-[10px] uppercase tracking-wider text-gray-500">{m.time ? `${m.time} · ` : ''}{m.label || m.slot}</span>
+                      <span className="block text-gray-200 truncate">{m.name}</span>
+                    </span>
                     <span className="text-gray-400 text-right tabular-nums">{m.kcal}</span>
                   </div>
                 ))}

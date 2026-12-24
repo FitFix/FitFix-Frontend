@@ -1,0 +1,173 @@
+// Meal templates — real Indian dishes built from foods.js items.
+//
+// items: [foodId, baseQty, role, optional?]
+//   role P = protein source (portion scaled to hit protein)
+//        C = carb source   (portion scaled to hit calories)
+//        F = fat / nuts    (portion tuned to hit fat)
+//        V = vegetables    (kept roughly fixed — volume & fibre)
+//        X = fixed side    (curd, chutney, coffee …)
+//   optional items are dropped (not the whole dish) when the diet/allergies rule
+//   them out — e.g. the curd on the side for a vegan.
+// The engine swaps items for diets & conditions (paneer→tofu for vegans,
+// white→brown rice for diabetes, roti→jowar roti for gluten-free …) and renames
+// the dish to match.
+//
+// slots:  breakfast | lunch | dinner | snack | preworkout
+// region: north | south | west | east | any
+// gi: 'high'   -> skipped for diabetes / PCOS (low-GI plans)
+// jain: false  -> cannot be made Jain (needs potato/onion/garlic as the base)
+// weeklyMax    -> at most this many times a week (red meat)
+
+const T = (id, name, slots, region, items, extra = {}) => ({ id, name, slots, region, items, ...extra });
+
+const MEAL_TEMPLATES = [
+  // ===================== BREAKFAST =====================
+  T('b_poha', 'Vegetable poha with peanuts', ['breakfast'], 'west',
+    [['poha', 50, 'C'], ['veg_mix', 50, 'V'], ['peanuts', 10, 'F'], ['oil', 1, 'F'], ['curd', 100, 'X', 1]],
+    { prep: 'Rinse poha, temper with mustard seeds, curry leaves & vegetables; finish with lemon.' }),
+  T('b_upma', 'Vegetable upma', ['breakfast'], 'south',
+    [['rava', 45, 'C'], ['veg_mix', 75, 'V'], ['oil', 1, 'F'], ['curd', 100, 'X', 1]],
+    { prep: 'Dry-roast rava first so it stays fluffy; load it with vegetables.' }),
+  T('b_masala_oats', 'Masala oats with vegetables', ['breakfast'], 'any',
+    [['oats', 40, 'C'], ['veg_mix', 75, 'V'], ['oil', 0.5, 'F'], ['flax', 1, 'X']],
+    { prep: 'Cook oats savoury with tomato, onion, peas and a pinch of turmeric.' }),
+  T('b_oats_milk', 'Oats porridge with milk, banana & almonds', ['breakfast'], 'any',
+    [['oats', 40, 'C'], ['milk', 200, 'P'], ['banana', 1, 'C'], ['almonds', 10, 'F']],
+    { prep: 'No sugar needed — the banana sweetens it. Add cinnamon.' }),
+  T('b_besan_chilla', 'Besan chilla with green chutney', ['breakfast', 'dinner'], 'north',
+    [['besan', 45, 'P'], ['veg_mix', 50, 'V'], ['oil', 1, 'F'], ['mint_chutney', 2, 'X'], ['curd', 100, 'X', 1]],
+    { prep: 'Thin batter with grated vegetables; cook on a non-stick tawa with minimal oil.' }),
+  T('b_moong_chilla_paneer', 'Moong dal chilla stuffed with paneer', ['breakfast', 'dinner'], 'north',
+    [['moong_dal_raw', 45, 'P'], ['paneer', 40, 'P'], ['veg_mix', 50, 'V'], ['oil', 1, 'F'], ['mint_chutney', 2, 'X']],
+    { prep: 'Soak moong dal 4 h, grind with ginger & chilli; stuff with crumbled paneer.' }),
+  T('b_moong_chilla', 'Moong dal chilla with green chutney', ['breakfast', 'dinner'], 'north',
+    [['moong_dal_raw', 55, 'P'], ['veg_mix', 50, 'V'], ['oil', 1, 'F'], ['mint_chutney', 2, 'X']],
+    { prep: 'Soak moong dal 4 h, grind with ginger & green chilli.' }),
+  T('b_idli_sambar', 'Idli with sambar & coconut chutney', ['breakfast'], 'south',
+    [['idli', 3, 'C'], ['sambar', 1, 'P'], ['coconut_chutney', 2, 'F']],
+    { gi: 'high', prep: 'Have an extra katori of sambar rather than extra idlis.' }),
+  T('b_dosa_sambar', 'Plain dosa with sambar & chutney', ['breakfast'], 'south',
+    [['dosa', 2, 'C'], ['sambar', 1, 'P'], ['coconut_chutney', 1, 'F'], ['oil', 1, 'F']],
+    { gi: 'high', prep: 'Use a non-stick tawa; brush oil instead of pouring.' }),
+  T('b_pesarattu', 'Pesarattu (green moong dosa) with chutney', ['breakfast'], 'south',
+    [['moong_dal_raw', 55, 'P'], ['oil', 1, 'F'], ['coconut_chutney', 1, 'F'], ['mint_chutney', 1, 'X']],
+    { prep: 'Grind soaked whole moong with ginger; spread thin like a dosa.' }),
+  T('b_ragi_porridge', 'Ragi porridge with milk & walnuts', ['breakfast'], 'south',
+    [['ragi_flour', 35, 'C'], ['milk', 200, 'P'], ['walnuts', 10, 'F']],
+    { prep: 'Whisk ragi into water first to avoid lumps; ragi is very rich in calcium.' }),
+  T('b_paneer_paratha', 'Paneer paratha with curd', ['breakfast'], 'north',
+    [['paratha', 2, 'C'], ['paneer', 50, 'P'], ['ghee', 1, 'F'], ['curd', 100, 'X', 1]],
+    { prep: 'Roast with a light brush of ghee, not deep-shallow-fried.' }),
+  T('b_daliya_milk', 'Daliya with milk & almonds', ['breakfast'], 'north',
+    [['daliya', 40, 'C'], ['milk', 200, 'P'], ['almonds', 10, 'F']],
+    { prep: 'Pressure-cook daliya; sweeten with fruit, not sugar.' }),
+  T('b_paneer_sandwich', 'Paneer & vegetable sandwich', ['breakfast'], 'any',
+    [['bread_ww', 2, 'C'], ['paneer', 50, 'P'], ['veg_mix', 50, 'V'], ['mint_chutney', 1, 'X']],
+    { prep: 'Grill instead of buttering the bread.' }),
+  T('b_yogurt_bowl', 'Hung-curd bowl with fruit, oats & seeds', ['breakfast', 'snack'], 'any',
+    [['greek_yogurt', 200, 'P'], ['fruit', 1, 'C'], ['oats', 20, 'C'], ['flax', 1, 'F']],
+    { prep: 'Hang curd in a muslin cloth for 2–3 h to make it thick and protein-dense.' }),
+  T('b_tofu_bhurji', 'Tofu bhurji with toast', ['breakfast'], 'any',
+    [['tofu', 100, 'P'], ['bread_ww', 2, 'C'], ['veg_mix', 50, 'V'], ['oil', 1, 'F']],
+    { prep: 'Crumble tofu and cook like paneer bhurji with turmeric & black salt.' }),
+  T('b_sprouts_poha', 'Sprouts poha', ['breakfast'], 'west',
+    [['poha', 40, 'C'], ['sprouts', 1, 'P'], ['veg_mix', 25, 'V'], ['oil', 1, 'F']],
+    { prep: 'Toss steamed sprouts into the poha at the end.' }),
+  T('b_egg_bhurji', 'Egg bhurji with roti', ['breakfast', 'dinner'], 'north',
+    [['egg', 3, 'P'], ['roti', 2, 'C'], ['veg_mix', 50, 'V'], ['oil', 1, 'F']],
+    { prep: 'Scramble with onion, tomato & green chilli.' }),
+  T('b_omelette', 'Vegetable omelette with whole-wheat toast', ['breakfast'], 'any',
+    [['egg', 2, 'P'], ['egg_white', 2, 'P'], ['bread_ww', 2, 'C'], ['veg_mix', 50, 'V'], ['oil', 0.5, 'F']],
+    { prep: 'Adding whites raises protein without much fat.' }),
+  T('b_eggs_oats', 'Boiled eggs with masala oats', ['breakfast'], 'any',
+    [['egg', 2, 'P'], ['oats', 40, 'C'], ['veg_mix', 50, 'V'], ['oil', 0.5, 'F']]),
+  T('b_chicken_wrap', 'Chicken & egg roti wrap', ['breakfast'], 'any',
+    [['chicken_breast', 75, 'P'], ['egg', 1, 'P'], ['roti', 2, 'C'], ['veg_mix', 50, 'V'], ['oil', 0.5, 'F']],
+    { prep: 'Use leftover tandoori/grilled chicken.' }),
+
+  // ===================== LUNCH / DINNER =====================
+  T('m_dal_roti', 'Dal, roti, sabzi & salad', ['lunch', 'dinner'], 'north',
+    [['dal_toor', 1, 'P'], ['roti', 2, 'C'], ['sabzi', 1, 'V'], ['salad', 1, 'V'], ['oil', 1.5, 'F'], ['curd', 100, 'X', 1]]),
+  T('m_dal_rice', 'Dal, rice, sabzi & salad', ['lunch', 'dinner'], 'any',
+    [['dal_toor', 1, 'P'], ['rice_white', 1, 'C'], ['sabzi', 1, 'V'], ['salad', 1, 'V'], ['oil', 1, 'F'], ['curd', 100, 'X', 1]]),
+  T('m_rajma_rice', 'Rajma rice with salad', ['lunch'], 'north',
+    [['rajma', 1, 'P'], ['rice_white', 1, 'C'], ['salad', 1, 'V'], ['oil', 1, 'F'], ['curd', 100, 'X', 1]]),
+  T('m_chole_roti', 'Chole with roti & salad', ['lunch'], 'north',
+    [['chole', 1, 'P'], ['roti', 2, 'C'], ['salad', 1, 'V'], ['oil', 1.5, 'F']]),
+  T('m_sambar_rice', 'Sambar rice with poriyal & curd', ['lunch', 'dinner'], 'south',
+    [['sambar', 1.5, 'P'], ['rice_white', 1, 'C'], ['sabzi', 1, 'V'], ['oil', 1, 'F'], ['curd', 100, 'X', 1]]),
+  T('m_curd_rice', 'Curd rice with sprouts kosambari', ['lunch'], 'south',
+    [['rice_white', 1, 'C'], ['curd', 150, 'P'], ['sprouts', 1, 'P'], ['oil', 0.5, 'F']]),
+  T('m_paneer_roti', 'Paneer bhurji with roti & salad', ['lunch', 'dinner'], 'north',
+    [['paneer', 75, 'P'], ['roti', 2, 'C'], ['salad', 1, 'V'], ['oil', 1, 'F']]),
+  T('m_palak_paneer', 'Palak paneer with roti', ['lunch', 'dinner'], 'north',
+    [['paneer', 75, 'P'], ['leafy_sabzi', 1, 'V'], ['roti', 2, 'C'], ['oil', 1, 'F']]),
+  T('m_paneer_tikka', 'Paneer tikka with salad & roti', ['dinner'], 'north',
+    [['paneer', 100, 'P'], ['salad', 1.5, 'V'], ['roti', 2, 'C'], ['oil', 0.5, 'F'], ['mint_chutney', 2, 'X']],
+    { prep: 'Marinate in hung curd & spices, grill or air-fry.' }),
+  T('m_soya_rice', 'Soya chunk curry with rice & salad', ['lunch', 'dinner'], 'any',
+    [['soya_chunks', 30, 'P'], ['rice_white', 1, 'C'], ['sabzi', 0.5, 'V'], ['salad', 1, 'V'], ['oil', 1, 'F']],
+    { prep: 'Boil chunks, squeeze out water, then simmer in a tomato-onion masala.' }),
+  T('m_tofu_curry', 'Tofu & vegetable curry with roti', ['lunch', 'dinner'], 'any',
+    [['tofu', 125, 'P'], ['roti', 2, 'C'], ['sabzi', 0.5, 'V'], ['oil', 1, 'F']]),
+  T('m_dal_khichdi', 'Moong dal khichdi with curd & salad', ['lunch', 'dinner'], 'any',
+    [['dal_moong', 1, 'P'], ['rice_white', 0.75, 'C'], ['sabzi', 0.5, 'V'], ['ghee', 1, 'F'], ['curd', 100, 'X', 1], ['salad', 0.5, 'V']]),
+  T('m_quinoa_chole', 'Quinoa & chickpea bowl', ['lunch', 'dinner'], 'any',
+    [['quinoa', 1, 'C'], ['chole', 0.75, 'P'], ['veg_mix', 75, 'V'], ['oil', 1, 'F']]),
+  T('m_kadhi_rice', 'Kadhi rice with salad', ['lunch'], 'west',
+    [['kadhi', 1, 'P'], ['rice_white', 1, 'C'], ['salad', 1, 'V'], ['sprouts', 0.5, 'P', 1]]),
+  T('m_dal_palak_jowar', 'Dal palak with jowar roti', ['lunch', 'dinner'], 'west',
+    [['dal_masoor', 1, 'P'], ['leafy_sabzi', 1, 'V'], ['jowar_roti', 2, 'C'], ['oil', 1, 'F']]),
+  T('m_bajra_khichdi', 'Bajra roti with moong dal & sabzi', ['lunch', 'dinner'], 'west',
+    [['dal_moong', 1, 'P'], ['bajra_roti', 2, 'C'], ['sabzi', 1, 'V'], ['ghee', 0.5, 'F'], ['buttermilk', 250, 'X', 1]]),
+  T('m_aloo_sabzi', 'Aloo-matar sabzi with roti & dal', ['lunch'], 'north',
+    [['dal_toor', 1, 'P'], ['potato', 100, 'C'], ['roti', 2, 'C'], ['oil', 1.5, 'F'], ['salad', 0.5, 'V']],
+    { jain: false, gi: 'high' }),
+  T('m_veg_pulao_raita', 'Vegetable pulao with raita & dal', ['lunch'], 'north',
+    [['rice_white', 1, 'C'], ['veg_mix', 75, 'V'], ['dal_moong', 1, 'P'], ['curd', 100, 'X', 1], ['oil', 1, 'F']]),
+  T('m_chicken_rice', 'Chicken curry with rice & salad', ['lunch', 'dinner'], 'north',
+    [['chicken', 125, 'P'], ['rice_white', 1, 'C'], ['salad', 1, 'V'], ['oil', 1.5, 'F']]),
+  T('m_grilled_chicken', 'Grilled chicken with roti & sabzi', ['lunch', 'dinner'], 'any',
+    [['chicken_breast', 125, 'P'], ['roti', 2, 'C'], ['sabzi', 1, 'V'], ['oil', 1, 'F']]),
+  T('m_chicken_stirfry', 'Chicken & vegetable stir-fry with rice', ['dinner'], 'any',
+    [['chicken_breast', 125, 'P'], ['veg_mix', 100, 'V'], ['rice_white', 1, 'C'], ['oil', 1, 'F']]),
+  T('m_fish_rice', 'Fish curry with rice', ['lunch', 'dinner'], 'east',
+    [['fish', 125, 'P'], ['rice_white', 1, 'C'], ['sabzi', 0.5, 'V'], ['oil', 1.5, 'F']],
+    { prep: 'Mustard-based Bengali jhol or coastal coconut curry.' }),
+  T('m_grilled_fish', 'Grilled fish with sautéed vegetables & roti', ['dinner'], 'any',
+    [['fish', 125, 'P'], ['sabzi', 1, 'V'], ['roti', 1, 'C'], ['oil', 1, 'F']]),
+  T('m_prawn_rice', 'Prawn curry with rice', ['lunch', 'dinner'], 'south',
+    [['prawns', 125, 'P'], ['rice_white', 1, 'C'], ['sabzi', 0.5, 'V'], ['oil', 1, 'F']]),
+  T('m_egg_curry', 'Egg curry with rice & salad', ['lunch', 'dinner'], 'east',
+    [['egg', 3, 'P'], ['rice_white', 1, 'C'], ['salad', 1, 'V'], ['oil', 1, 'F']]),
+  T('m_egg_roti', 'Egg curry with roti & sabzi', ['lunch', 'dinner'], 'north',
+    [['egg', 2, 'P'], ['egg_white', 2, 'P'], ['roti', 2, 'C'], ['sabzi', 1, 'V'], ['oil', 1, 'F']]),
+  T('m_mutton_roti', 'Lean mutton curry with roti & salad', ['lunch', 'dinner'], 'north',
+    [['mutton', 100, 'P'], ['roti', 2, 'C'], ['salad', 1, 'V'], ['oil', 1.5, 'F']],
+    { weeklyMax: 1 }),
+
+  // ===================== SNACKS =====================
+  T('s_chana', 'Roasted chana', ['snack'], 'any', [['roasted_chana', 30, 'P']]),
+  T('s_sprouts_chaat', 'Sprouts chaat', ['snack'], 'any', [['sprouts', 1, 'P'], ['salad', 0.5, 'V']]),
+  T('s_fruit_nuts', 'Seasonal fruit with almonds', ['snack'], 'any', [['fruit', 1, 'C'], ['almonds', 10, 'F']]),
+  T('s_apple_pb', 'Apple with peanut butter', ['snack'], 'any', [['apple', 1, 'C'], ['peanut_butter', 1, 'F']]),
+  T('s_hung_curd', 'Hung curd with fruit', ['snack'], 'any', [['greek_yogurt', 150, 'P'], ['fruit', 0.5, 'C']]),
+  T('s_chaas_peanuts', 'Buttermilk with roasted peanuts', ['snack'], 'west', [['buttermilk', 250, 'X'], ['peanuts', 20, 'P']]),
+  T('s_eggs', 'Boiled eggs with pepper', ['snack'], 'any', [['egg', 2, 'P']]),
+  T('s_makhana', 'Roasted makhana', ['snack'], 'any', [['makhana', 25, 'C'], ['ghee', 0.5, 'F']]),
+  T('s_paneer_tikka', 'Paneer tikka bites', ['snack'], 'north', [['paneer', 50, 'P'], ['veg_mix', 50, 'V']]),
+  T('s_soya_chaat', 'Soya chunk chaat', ['snack'], 'any', [['soya_chunks', 25, 'P'], ['salad', 0.5, 'V']]),
+  T('s_milk_banana', 'Milk with banana', ['snack', 'preworkout'], 'any', [['milk', 200, 'P'], ['banana', 1, 'C']]),
+  T('s_chicken_tikka', 'Chicken tikka', ['snack'], 'any', [['chicken_breast', 100, 'P'], ['mint_chutney', 1, 'X']]),
+  T('s_tofu_tikka', 'Tofu tikka', ['snack'], 'any', [['tofu', 100, 'P'], ['veg_mix', 50, 'V']]),
+  T('s_whey', 'Whey protein shake', ['snack'], 'any', [['whey', 1, 'P'], ['banana', 0.5, 'C', 1]]),
+  T('s_seeds_fruit', 'Fruit with pumpkin seeds', ['snack'], 'any', [['fruit', 1, 'C'], ['pumpkin_seeds', 15, 'F']]),
+
+  // ===================== PRE-WORKOUT =====================
+  T('p_banana_coffee', 'Banana + black coffee', ['preworkout'], 'any', [['banana', 1, 'C'], ['coffee', 1, 'X']]),
+  T('p_dates_almonds', 'Dates + almonds', ['preworkout'], 'any', [['dates', 3, 'C'], ['almonds', 5, 'F']]),
+  T('p_toast_pb', 'Toast with peanut butter', ['preworkout'], 'any', [['bread_ww', 1, 'C'], ['peanut_butter', 0.5, 'F']]),
+  T('p_apple_chana', 'Apple + roasted chana', ['preworkout'], 'any', [['apple', 1, 'C'], ['roasted_chana', 15, 'P']])
+];
+
+module.exports = { MEAL_TEMPLATES };
