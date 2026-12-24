@@ -7,6 +7,7 @@ import exerciseRules from '../engine/ExerciseLogic';
 export default function ExerciseSelectScreen({ navigation }) {
   const [exercises, setExercises] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [locked, setLocked] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -14,6 +15,7 @@ export default function ExerciseSelectScreen({ navigation }) {
         const data = await getExercises();
         setExercises(data);
       } catch (e) {
+        if (e.code === 'PLAN_REQUIRED') { setLocked(true); return; }
         // Fallback to local catalog if API fails
         const fallback = Object.entries(exerciseRules).map(([id, r]) => ({
           id,
@@ -54,6 +56,17 @@ export default function ExerciseSelectScreen({ navigation }) {
     return (
       <View style={styles.loadingContainer}>
         <ActivityIndicator size="large" color="#00E5FF" />
+      </View>
+    );
+  }
+
+  if (locked) {
+    return (
+      <View style={styles.loadingContainer}>
+        <Text style={styles.headerTitle}>No active plan</Text>
+        <Text style={[styles.subtitle, { textAlign: 'center', marginHorizontal: 32 }]}>
+          Camera workouts need an active plan on your FitFix account.
+        </Text>
       </View>
     );
   }

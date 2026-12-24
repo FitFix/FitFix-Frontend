@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { View, Text, TextInput, StyleSheet, ScrollView, Alert, KeyboardAvoidingView, Platform } from 'react-native';
 import PrimaryButton from '../components/PrimaryButton';
-import { login, register } from '../api/auth';
+import { login, register, verifyEmail } from '../api/auth';
 
 export default function LoginScreen({ navigation, onLoginSuccess }) {
   const [isRegister, setIsRegister] = useState(false);
@@ -9,6 +9,8 @@ export default function LoginScreen({ navigation, onLoginSuccess }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const [needsCode, setNeedsCode] = useState(false);
+  const [code, setCode] = useState('');
 
   const handleSubmit = async () => {
     if (!email || !password || (isRegister && !name)) {
@@ -17,10 +19,11 @@ export default function LoginScreen({ navigation, onLoginSuccess }) {
     }
     try {
       setLoading(true);
-      if (isRegister) {
-        await register({ name, email, password });
+      if (needsCode) {
+        await verifyEmail({ email, password, code });
       } else {
-        await login(email, password);
+        const data = isRegister ? await register({ name, email, password }) : await login(email, password);
+        if (data.needsCode) { setNeedsCode(true); return; }
       }
       if (onLoginSuccess) onLoginSuccess();
     } catch (err) {
@@ -82,15 +85,30 @@ export default function LoginScreen({ navigation, onLoginSuccess }) {
             />
           </View>
 
+          {needsCode && (
+            <View style={styles.field}>
+              <Text style={styles.label}>6-digit code from your email</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="000000"
+                placeholderTextColor="#6B7280"
+                keyboardType="number-pad"
+                maxLength={6}
+                value={code}
+                onChangeText={setCode}
+              />
+            </View>
+          )}
+
           <PrimaryButton
-            title={loading ? 'Processing...' : isRegister ? 'Create Account' : 'Start Training'}
+            title={loading ? 'Processing...' : needsCode ? 'Confirm Email' : isRegister ? 'Create Account' : 'Start Training'}
             onPress={handleSubmit}
             disabled={loading}
             style={{ marginTop: 10 }}
           />
 
           <Text
-            onPress={() => setIsRegister(!isRegister)}
+            onPress={() => { setIsRegister(!isRegister); setNeedsCode(false); setCode(''); }}
             style={styles.switchText}
           >
             {isRegister ? 'Already have an account? Sign In' : "Don't have an account? Sign Up"}

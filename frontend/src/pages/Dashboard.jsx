@@ -1,10 +1,11 @@
 import React from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts';
 import { Activity, Dumbbell, History, ClipboardList } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { API_BASE_URL } from '../config';
 import { getProfile, getPlan } from '../api/plan';
+import { getPlanStatus, longDate } from '../api/account';
 import exerciseRules from '../engine/ExerciseLogic';
 import TodayCard from '../components/TodayCard';
 
@@ -95,6 +96,22 @@ export default function Dashboard() {
       });
   }, []);
 
+  // Paid plan: nudge when there is none, it has ended, or it ends within a week
+  const [membership, setMembership] = React.useState(null);
+  React.useEffect(() => {
+    getPlanStatus().then((status) => {
+      const daysLeft = status.expiresAt ? (new Date(status.expiresAt) - Date.now()) / 86400000 : 0;
+      if (status.unlimited || daysLeft > 7) return;
+      setMembership(
+        status.active ? { text: `Your plan ends on ${longDate(status.expiresAt)}.`, action: 'Add more time' }
+          : status.expiresAt ? { text: `Your plan ended on ${longDate(status.expiresAt)}. Camera workouts are locked.`, action: 'Renew' }
+            : { text: 'Camera workouts unlock with a plan.', action: 'See plans' }
+      );
+    }).catch(err => {
+      console.error('Failed to fetch membership:', err);
+    });
+  }, []);
+
   const sessionElements = stats.recentSessions && stats.recentSessions.length > 0 ? (
     stats.recentSessions.map((session, index) => {
       const name = exerciseName(session.exerciseId);
@@ -151,7 +168,7 @@ export default function Dashboard() {
           <h1 className="text-4xl font-bold tracking-tight text-gradient">Strength Journey</h1>
           <p className="text-gray-400 mt-2">Welcome back, Athlete</p>
         </div>
-        <div className="flex items-center gap-4 self-start sm:self-auto">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 self-start sm:self-auto">
           <button
             onClick={() => {
               localStorage.removeItem('token');
@@ -162,6 +179,7 @@ export default function Dashboard() {
           >
             Logout
           </button>
+          <Link to="/account" className="px-2 py-3 text-gray-400 hover:text-white transition-colors text-sm font-bold">Account</Link>
           <button
             onClick={() => navigate('/plan')}
             className="px-6 py-3 bg-transparent text-white border border-gray-700 font-bold rounded-xl hover:bg-white/5 transition-colors flex items-center gap-2"
@@ -178,6 +196,13 @@ export default function Dashboard() {
           </motion.button>
         </div>
       </motion.header>
+
+      {membership && (
+        <div className="mb-8 relative z-10 glass rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <p className="text-gray-200">{membership.text}</p>
+          <Link to="/pricing" className="px-5 py-2.5 border border-accent text-accent font-bold rounded-xl text-center hover:bg-accent/10 transition-colors">{membership.action}</Link>
+        </div>
+      )}
 
       {todayPlan && (todayPlan.workoutPlan?.length > 0 || todayPlan.dietPlan?.length > 0) && (
         <motion.div variants={itemVariants} className="mb-8 relative z-10">

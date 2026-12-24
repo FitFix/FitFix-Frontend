@@ -56,15 +56,24 @@ const userSchema = new mongoose.Schema({
   name: { type: String, required: true },
   email: { type: String, required: true, unique: true, lowercase: true, trim: true },
   phone: { type: String, trim: true },
-  passwordHash: { type: String, required: true },
+  passwordHash: { type: String },                 // empty for Google-only accounts
+  googleId: { type: String },
+  // false = signed up but hasn't entered the emailed code yet (can't log in).
+  // Unset on accounts from before email codes existed; those log in as usual.
+  emailVerified: { type: Boolean },
+  tokenVersion: { type: Number, default: 0 },     // raising it signs out every device
   gymId: { type: mongoose.Schema.Types.ObjectId, ref: 'Gym', required: true },
   role: { type: String, enum: ['user', 'admin'], default: 'user' },
+  // Camera workouts are unlocked until this moment. Set by payments and by gym admins.
   subscriptionExpiry: { type: Date },
+  planId: { type: String },                       // last plan bought online
   faceEncoding: { type: [Number], default: undefined, validate: [val => !val || val.length === 0 || val.length === 128, '{PATH} must be a 128-dimensional array'] },
   attendanceLog: [{ type: Date }],
   profile: { type: profileSchema, default: undefined },
   createdAt: { type: Date, default: Date.now }
 });
+
+userSchema.index({ googleId: 1 }, { unique: true, sparse: true });
 
 // Never send password hashes or biometric face vectors to clients, wherever a
 // user document is serialized (res.json, socket emits, populate results).
@@ -72,6 +81,8 @@ userSchema.set('toJSON', {
   transform: (doc, ret) => {
     delete ret.passwordHash;
     delete ret.faceEncoding;
+    delete ret.googleId;
+    delete ret.tokenVersion;
     return ret;
   }
 });

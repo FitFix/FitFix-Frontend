@@ -208,8 +208,9 @@ export default function AdminGymPanel() {
 
   // Derived state
   const now = new Date();
-  const activeMembers = members.filter(m => !m.subscriptionExpiry || new Date(m.subscriptionExpiry) > now);
-  const expiredMembers = members.filter(m => m.subscriptionExpiry && new Date(m.subscriptionExpiry) <= now);
+  const activeMembers = members.filter(m => m.subscriptionExpiry && new Date(m.subscriptionExpiry) > now);
+  // No date means they never had a plan: listed with the expired so they aren't missed
+  const expiredMembers = members.filter(m => !m.subscriptionExpiry || new Date(m.subscriptionExpiry) <= now);
   const expiringSoon = activeMembers.filter(m => {
     if (!m.subscriptionExpiry) return false;
     const exp = new Date(m.subscriptionExpiry);
@@ -337,7 +338,7 @@ export default function AdminGymPanel() {
                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-400">{member.phone || 'N/A'}</td>
                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-400">{member.email}</td>
                       <td className="px-6 py-4 whitespace-nowrap text-sm">
-                        {member.subscriptionExpiry ? new Date(member.subscriptionExpiry).toLocaleDateString() : 'Lifetime'}
+                        {member.subscriptionExpiry ? new Date(member.subscriptionExpiry).toLocaleDateString() : 'No plan'}
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap text-sm">
                         <button 

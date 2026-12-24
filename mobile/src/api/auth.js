@@ -25,6 +25,16 @@ export const register = async (payload) => {
   return data;
 };
 
+export const verifyEmail = async (payload) => {
+  const data = await apiFetch('/api/auth/verify-email', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+  await AsyncStorage.setItem('token', data.token);
+  await AsyncStorage.setItem('user', JSON.stringify(data));
+  return data;
+};
+
 export const logout = async () => {
   await AsyncStorage.removeItem('token');
   await AsyncStorage.removeItem('user');

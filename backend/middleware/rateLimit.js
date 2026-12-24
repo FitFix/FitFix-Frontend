@@ -67,4 +67,27 @@ const analyzePerUser = rateLimit({
   message: 'Too many frames. Slow down and try again shortly.'
 });
 
-module.exports = { rateLimit, loginPerAccount, loginPerIp, registerPerIp, analyzePerUser };
+// Emails cost money and can be used to pester someone: cap per address and per IP.
+const codesPerEmail = rateLimit({
+  windowMs: 60 * MINUTE,
+  max: 10,
+  key: (req) => `codes:${emailOf(req)}`,
+  message: 'Too many codes requested. Please try again in an hour.'
+});
+const codesPerIp = rateLimit({
+  windowMs: 60 * MINUTE,
+  max: 60,
+  key: (req) => `codes-ip:${req.ip}`
+});
+const checkoutPerUser = rateLimit({
+  windowMs: 15 * MINUTE,
+  max: 15,
+  key: (req) => `checkout:${req.user._id}`
+});
+const syncPerUser = rateLimit({
+  windowMs: MINUTE,
+  max: 20,
+  key: (req) => `sync:${req.user._id}`
+});
+
+module.exports = { rateLimit, loginPerAccount, loginPerIp, registerPerIp, analyzePerUser, codesPerEmail, codesPerIp, checkoutPerUser, syncPerUser };
