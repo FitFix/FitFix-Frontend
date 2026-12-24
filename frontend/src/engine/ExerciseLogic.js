@@ -1,16 +1,15 @@
-// Frontend exercise rules. `thresholds {min,max}` describe the primary joint's
-// range of motion and DRIVE REP COUNTING in AIVisionContainer: it treats
-// [min, min+20] as the contracted end and [max-20, max] as the extended end, so
-// min and max are kept > 40 apart. These MUST match the joint the backend
-// measures (exerciseRegistry.js targetJoints) since the backend supplies the
-// angle these thresholds are compared against.
+// Frontend exercise rules: name, type and live form feedback.
+// Rep COUNTING no longer uses these thresholds: it reads the multi-joint,
+// both-sides progress signal defined in engine/exerciseSignals.js (see
+// engine/workoutTracker.js). `thresholds {min,max}` still describe the primary
+// joint's range and must match the backend's exerciseRegistry.js, which the
+// mobile app and the cloud fallback use.
 // `type`: 'rep' (counted) | 'hold' (isometric, timed) | 'detect' (hand count).
 // `depthAt` (optional): 'max' when the hardest point of the movement is the
 // LARGEST angle (lateral raise); otherwise the smallest angle is the "depth".
-// `formCorrection(angle, ctx)` mirrors the backend's getFeedback. With on-device
-// tracking (src/vision) the web app computes angles and feedback locally from
-// these rules; the backend copy is used by the mobile app and the cloud
-// fallback. `ctx` = { side, jointAngle(n1, n2, n3) } for secondary-joint checks.
+// `formCorrection(angle, ctx)` mirrors the backend's getFeedback; the web app
+// uses it only for the cloud fallback (on-device feedback: engine/formCoach.js).
+// `ctx` = { side, jointAngle(n1, n2, n3) } for secondary-joint checks.
 
 const exerciseRules = {
   'bicep_curl': {

@@ -2,11 +2,16 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import exerciseRules from '../engine/ExerciseLogic';
 import { createWorkoutTracker } from '../engine/workoutTracker';
+import { getSignalConfig, measureSignals } from '../engine/exerciseSignals';
+import { createFormCoach } from '../engine/formCoach';
+import { createPlacementMonitor } from '../engine/placement';
 import { createPoseTracker, createHandTracker } from '../vision/poseTracker';
-import { measureExercise } from '../vision/poseMath';
-import { OneEuroFilter } from '../vision/oneEuroFilter';
+import { jointAngle } from '../vision/poseMath';
 import { prepareCanvas, drawPose, drawHands } from '../vision/drawLandmarks';
-import { X, Camera, Video, VideoOff, Cpu, Cloud, SwitchCamera } from 'lucide-react';
+import SkeletonCoach from '../components/workout/SkeletonCoach';
+import LiveMetrics from '../components/workout/LiveMetrics';
+import { hasCoachPose } from '../components/workout/coachRig';
+import { X, Camera, Video, VideoOff, Cpu, Cloud, SwitchCamera, Bone, Activity } from 'lucide-react';
 import { API_BASE_URL } from '../config';
 
 // Cloud fallback frames are sent at this width; height follows the camera's aspect ratio.
@@ -15,8 +20,32 @@ const CAPTURE_WIDTH = 320;
 // refreshed at most this often so rendering never slows tracking down.
 const UI_UPDATE_MS = 100;
 
-const isGoodForm = (fb) => !!fb && (fb.color === 'green' || fb.color === '#00E5FF');
+// `ok` (from the on-device form coach) overrides the colour: a yellow tip can
+// still be acceptable form (a plank hold keeps timing).
+const isGoodForm = (fb) => !!fb && (fb.ok ?? (fb.color === 'green' || fb.color === '#00E5FF'));
 const sameStatus = (a, b) => !!a && !!b && a.message === b.message && a.color === b.color;
+// Graph history kept in memory (ms).
+const METRIC_HISTORY_MS = 12000;
+
+// What Bones says about a rep that didn't count.
+const REJECT_LINES = {
+  shallow: 'Not deep enough — use the full range',
+  partial: 'Half rep! Go all the way',
+  fast: 'Too fast — slow and controlled',
+  unclear: "I couldn't see that arm clearly"
+};
+const PRAISE = ['Nice!', 'Clean rep!', 'Strong!', 'Smooth!', 'Keep going!', 'Great form!'];
+
+function useMediaQuery(query) {
+  const [match, setMatch] = useState(() => typeof window !== 'undefined' && window.matchMedia(query).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    const on = () => setMatch(mq.matches);
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, [query]);
+  return match;
+}
 
 export default function AIVisionContainer() {
   const { exerciseId } = useParams();
@@ -32,10 +61,26 @@ export default function AIVisionContainer() {
   const isHold = !!exercise && exercise.type === 'hold';
   const isHands = !!exercise && exercise.type === 'detect';
 
+  const signalConfig = getSignalConfig(exerciseId);
   const trackerRef = useRef(null);
-  if (trackerRef.current === null) trackerRef.current = createWorkoutTracker(exercise);
+  if (trackerRef.current === null) trackerRef.current = createWorkoutTracker(exercise, exerciseId);
+  const formCoachRef = useRef(null);
+  if (formCoachRef.current === null) formCoachRef.current = createFormCoach(exerciseId);
+  // Warns when the camera can't see the joints the counter needs.
+  const placementRef = useRef(null);
+  if (placementRef.current === null) placementRef.current = createPlacementMonitor(signalConfig);
   const visionRef = useRef(null); // on-device landmarker
   const showSkeletonRef = useRef(true);
+  // Live data for the coach and the graphs (mutated by the tracking loop, read by rAF).
+  const progressRef = useRef(null);
+  const [metricsStore] = useState(() => ({ samples: [], marks: [] }));
+  const getReps = useCallback(() => trackerRef.current.repLog, []);
+  const isWide = useMediaQuery('(min-width: 640px)');
+  const hasCoach = !!exercise && hasCoachPose(exerciseId);
+  const [showCoach, setShowCoach] = useState(true);
+  const [showGraphs, setShowGraphs] = useState(true);
+  const [trackStatus, setTrackStatus] = useState('setup');
+  const [coachSpeech, setCoachSpeech] = useState(null);
 
   const [reps, setReps] = useState(0);
   const [currentAngle, setCurrentAngle] = useState(0);
@@ -173,23 +218,43 @@ export default function AIVisionContainer() {
     if (!video) return undefined;
 
     const workout = trackerRef.current;
-    // Smooths the angle: steady when holding still, near-zero lag when moving fast.
-    const filter = new OneEuroFilter({ minCutoff: 1.5, beta: 0.02 });
+    const formCoach = formCoachRef.current;
+    formCoach.reset(); // a rep in progress before a pause is not this one
+    const placement = placementRef.current;
+    placement.reset();
+    const metrics = metricsStore;
     const useFrameCallback = typeof video.requestVideoFrameCallback === 'function';
     let stopped = false;
     let handle = null;
     let lastVideoTime = -1;
-    let side = null;
     let lastUi = 0;
     let lastReps = -1;
     let lastStatus = null;
+    let lastTrack = null;
     let fpsFrames = 0;
     let fpsSince = performance.now();
     let fps = 0;
+    // Coach speech: event lines (rep counted, half rep, "go!") stay up for a moment.
+    let speechNow = null;
+    let stickyUntil = 0;
+    const say = (text, mood, now, holdMs = 0) => {
+      if (holdMs === 0 && now < stickyUntil) return;
+      if (holdMs > 0) stickyUntil = now + holdMs;
+      if (speechNow && speechNow.text === text && speechNow.mood === mood) return;
+      speechNow = { text, mood };
+      setCoachSpeech(speechNow);
+    };
+
+    const record = (now, p, a) => {
+      metrics.samples.push({ t: now, p, a });
+      while (metrics.samples.length && metrics.samples[0].t < now - METRIC_HISTORY_MS) metrics.samples.shift();
+      while (metrics.marks.length && metrics.marks[0].t < now - METRIC_HISTORY_MS) metrics.marks.shift();
+    };
 
     const pushUi = (now, angle, feedback) => {
       // Rep count updates immediately so the counter never feels late.
       if (workout.reps !== lastReps) { lastReps = workout.reps; setReps(workout.reps); }
+      if (workout.status !== lastTrack) { lastTrack = workout.status; setTrackStatus(workout.status); }
       if (now - lastUi < UI_UPDATE_MS) return;
       lastUi = now;
       setCurrentAngle(angle);
@@ -219,9 +284,13 @@ export default function AIVisionContainer() {
         return;
       }
 
-      if (!out || !out.landmarks) {
+      if (!out || !out.landmarks || !signalConfig) {
         workout.pause();
-        filter.reset();
+        placement.reset();
+        workout.update({ now, lanes: { main: { progress: 0, measured: false, quality: 0 } } });
+        progressRef.current = null;
+        record(now, null, null);
+        say('Step into the frame so I can see you', 'idle', now);
         pushUi(now, 0, { message: 'Position yourself in frame', color: 'yellow' });
         return;
       }
@@ -231,20 +300,70 @@ export default function AIVisionContainer() {
         world: out.worldLandmarks,
         aspect: video.videoWidth / video.videoHeight
       };
-      const m = measureExercise(exercise, pose, side);
-      if (m.side !== side) { side = m.side; filter.reset(); }
-
-      let angle = 0;
-      let feedback;
-      if (m.measured) {
-        angle = Math.round(filter.filter(m.angle, now));
-        feedback = exercise.formCorrection(angle, m.ctx);
-      } else {
-        filter.reset();
-        feedback = { message: 'Align joints with camera', color: 'yellow' };
+      const sig = measureSignals(signalConfig, pose);
+      const measured = Object.values(sig.lanes).some((l) => l.measured) && sig.displayAngle != null;
+      const angle = measured ? Math.round(sig.displayAngle) : 0;
+      let feedback = null;
+      if (!measured) {
+        feedback = sig.missing
+          ? { message: `Can't see your ${sig.missing} — step back`, color: 'yellow' }
+          : { message: 'Align joints with camera', color: 'yellow' };
+      } else if (sig.posture === false) {
+        feedback = { message: exerciseId === 'plank' ? 'Get into a plank — body level' : 'Get into position — body level', color: 'yellow' };
+      } else if (isHold) {
+        // A hold's form decides whether the time counts, so it comes first.
+        feedback = formCoach.update({ pose, progress: null, now });
       }
-      workout.update({ angle, measured: m.measured, goodForm: isGoodForm(feedback), now });
-      if (ctx) drawPose(ctx, out.landmarks, exercise.targetJoints.map((j) => `${m.side}_${j}`));
+
+      const res = workout.update({
+        now,
+        lanes: sig.lanes,
+        angle: measured ? sig.displayAngle : undefined,
+        goodForm: isGoodForm(feedback),
+        posture: sig.posture
+      });
+      // Camera can't see what it needs while reps aren't counting: say how to fix it.
+      const viewWarning = placement.update(now, pose, { counted: !!res.counted });
+      // Rep exercises: phase cues follow the counter's clean progress.
+      if (!feedback) {
+        const cue = formCoach.update({ pose, progress: res.progress, now })
+          || exercise.formCorrection(angle, {
+            side: sig.side,
+            jointAngle: (n1, n2, n3) => {
+              const a = jointAngle(pose, n1, n2, n3);
+              return a == null ? 0 : Math.round(a);
+            }
+          });
+        feedback = viewWarning || cue;
+      }
+      progressRef.current = res.progress;
+      record(now, res.progress, measured ? sig.displayAngle : null);
+
+      if (res.counted) metrics.marks.push({ t: now, kind: 'rep', n: res.counted.n });
+      if (res.rejected) metrics.marks.push({ t: now, kind: 'reject' });
+
+      // What the coach says.
+      if (res.status === 'setup' && !isHold) {
+        if (!measured) say(sig.missing ? `I can't see your ${sig.missing}. Step back a little!` : 'Turn so I can see the moving joints', 'warn', now);
+        else if (sig.posture === false) say('Get into the start position', 'warn', now);
+        else if (viewWarning) say(viewWarning.message, 'warn', now);
+        else say('Hold still in the start position…', 'idle', now);
+      } else if (res.counted) {
+        const n = res.counted.n;
+        say(n % 5 === 0 ? `${n} reps! You're on fire!` : `${n}! ${PRAISE[n % PRAISE.length]}`, 'cheer', now, 1300);
+      } else if (res.rejected && REJECT_LINES[res.rejected]) {
+        // A rep the camera saw badly: blame the view, not the rep.
+        say(placement.explainReject(workout.lastReject) || REJECT_LINES[res.rejected], 'warn', now, 2200);
+      } else if (lastTrack === 'setup' && res.status === 'ready' && !isHold) {
+        say('Your turn — go!', 'cheer', now, 1500);
+      } else if (isHold && measured && isGoodForm(feedback) && feedback.color !== 'yellow' && sig.posture !== false) {
+        say(`Hold it! ${Math.floor(workout.holdSeconds)}s`, 'cheer', now);
+      } else {
+        const warn = feedback.color === 'yellow' || feedback.color === 'red';
+        say(feedback.message, warn ? 'warn' : 'idle', now);
+      }
+
+      if (ctx) drawPose(ctx, out.landmarks, signalConfig.cues[0].joints.map((j) => `${sig.side}_${j}`));
       pushUi(now, angle, feedback);
     };
 
@@ -267,7 +386,7 @@ export default function AIVisionContainer() {
       }
       workout.pause();
     };
-  }, [exercise, isCameraActive, engineStatus]);
+  }, [exercise, exerciseId, signalConfig, isHold, isCameraActive, engineStatus, metricsStore]);
 
   /* ------------------------------------------------------------------
    * Cloud fallback: send downscaled frames to the backend (old pipeline).
@@ -349,12 +468,20 @@ export default function AIVisionContainer() {
             } else if (data.success && data.keypoints) {
               setCurrentAngle(data.angle);
               setFormStatus(data.feedback);
-              workout.update({
+              const now = performance.now();
+              const res = workout.update({
                 angle: data.angle,
                 measured: data.measured !== false,
                 goodForm: isGoodForm(data.feedback),
-                now: performance.now()
+                now
               });
+              progressRef.current = res.progress;
+              metricsStore.samples.push({ t: now, p: res.progress, a: data.angle || null });
+              if (res.counted) metricsStore.marks.push({ t: now, kind: 'rep', n: res.counted.n });
+              const m = metricsStore;
+              while (m.samples.length && m.samples[0].t < now - METRIC_HISTORY_MS) m.samples.shift();
+              while (m.marks.length && m.marks[0].t < now - METRIC_HISTORY_MS) m.marks.shift();
+              setTrackStatus(res.status);
               setReps(workout.reps);
               setHoldSeconds(workout.holdSeconds);
               if (showSkeletonRef.current) drawCloudPose(data.keypoints);
@@ -374,7 +501,7 @@ export default function AIVisionContainer() {
     return () => {
       active = false;
     };
-  }, [exercise, exerciseId, isCameraActive, engineStatus, drawCloudPose]);
+  }, [exercise, exerciseId, isCameraActive, engineStatus, drawCloudPose, metricsStore]);
 
   // Clean up camera stream tracks ONLY on unmount
   useEffect(() => {
@@ -480,7 +607,7 @@ export default function AIVisionContainer() {
         </button>
         <h2 className="text-lg sm:text-xl font-bold tracking-wider truncate px-2">{exercise.name}</h2>
 
-        <div className="flex gap-2">
+        <div className="flex gap-1.5 sm:gap-2">
           {isCameraActive && (
             <>
               <button
@@ -491,6 +618,26 @@ export default function AIVisionContainer() {
               >
                 <SwitchCamera size={24} />
               </button>
+              {hasCoach && (
+                <button
+                  onClick={() => setShowCoach(!showCoach)}
+                  className={`p-2 rounded-full backdrop-blur-md transition-colors ${showCoach ? 'bg-accent/80 text-black' : 'bg-gray-900/60 text-white'}`}
+                  title="Show / hide Bones, the coach"
+                  aria-label="Show or hide the skeleton coach"
+                >
+                  <Bone size={24} />
+                </button>
+              )}
+              {!isHands && (
+                <button
+                  onClick={() => setShowGraphs(!showGraphs)}
+                  className={`p-2 rounded-full backdrop-blur-md transition-colors ${showGraphs ? 'bg-accent/80 text-black' : 'bg-gray-900/60 text-white'}`}
+                  title="Show / hide live graphs"
+                  aria-label="Show or hide live graphs"
+                >
+                  <Activity size={24} />
+                </button>
+              )}
               <button
                 onClick={() => setShowSkeleton(!showSkeleton)}
                 className={`p-2 rounded-full backdrop-blur-md transition-colors ${showSkeleton ? 'bg-accent/80 text-black' : 'bg-gray-900/60 text-white'}`}
@@ -522,38 +669,84 @@ export default function AIVisionContainer() {
         </p>
       )}
 
-      {isCameraActive && (
-        <div className="absolute bottom-4 left-4 right-4 sm:left-auto sm:bottom-6 sm:right-6 sm:w-72 bg-black/75 backdrop-blur-md border border-gray-800 p-4 rounded-2xl z-10 flex flex-col gap-3">
-          <div className="flex gap-2">
-            {isHold ? (
+      {(() => {
+        const coach = hasCoach && showCoach ? (
+          <SkeletonCoach
+            exerciseId={exerciseId}
+            mode={isCameraActive && trackStatus === 'ready' ? 'follow' : 'demo'}
+            progressRef={progressRef}
+            speech={isCameraActive ? coachSpeech : null}
+            className={isWide ? 'w-56 shrink-0' : 'w-[7.25rem] shrink-0'}
+          />
+        ) : null;
+        const graphs = isCameraActive && showGraphs && !isHands ? (
+          <LiveMetrics
+            store={metricsStore}
+            getReps={getReps}
+            isHold={isHold}
+            minAmp={signalConfig?.minAmp ?? 0.45}
+            compact={!isWide}
+            className={isWide ? 'w-full' : 'flex-1 min-w-0'}
+          />
+        ) : null;
+        const stats = isCameraActive ? (
+          <div className="pointer-events-auto bg-black/75 backdrop-blur-md border border-gray-800 p-3 sm:p-4 rounded-2xl flex flex-col gap-2.5 sm:gap-3">
+            <div className="flex gap-2">
+              {isHold ? (
+                <div className="flex-1 text-center p-2 bg-gray-900/50 rounded-xl border border-gray-800">
+                  <p className="text-gray-400 text-xs font-semibold mb-0.5">HOLD</p>
+                  <p className="text-3xl font-black text-white">{Math.floor(holdSeconds)}<span className="text-lg">s</span></p>
+                </div>
+              ) : !isHands ? (
+                <div className="flex-1 text-center p-2 bg-gray-900/50 rounded-xl border border-gray-800">
+                  <p className="text-gray-400 text-xs font-semibold mb-0.5">REPS</p>
+                  <p key={reps} className={`text-3xl font-black text-white tabular-nums ${reps > 0 ? 'rep-pop' : ''}`}>{reps}</p>
+                </div>
+              ) : null}
               <div className="flex-1 text-center p-2 bg-gray-900/50 rounded-xl border border-gray-800">
-                <p className="text-gray-400 text-xs font-semibold mb-0.5">HOLD</p>
-                <p className="text-3xl font-black text-white">{Math.floor(holdSeconds)}<span className="text-lg">s</span></p>
+                <p className="text-gray-400 text-xs font-semibold mb-0.5">{isHands ? 'HANDS' : 'ANGLE'}</p>
+                <p className="text-3xl font-black text-accent tabular-nums">{currentAngle}{isHands ? '' : '°'}</p>
               </div>
-            ) : !isHands ? (
-              <div className="flex-1 text-center p-2 bg-gray-900/50 rounded-xl border border-gray-800">
-                <p className="text-gray-400 text-xs font-semibold mb-0.5">REPS</p>
-                <p className="text-3xl font-black text-white">{reps}</p>
-              </div>
-            ) : null}
-            <div className="flex-1 text-center p-2 bg-gray-900/50 rounded-xl border border-gray-800">
-              <p className="text-gray-400 text-xs font-semibold mb-0.5">{isHands ? 'HANDS' : 'ANGLE'}</p>
-              <p className="text-3xl font-black text-accent">{currentAngle}{isHands ? '' : '°'}</p>
+            </div>
+
+            <div className="p-2 sm:p-2.5 rounded-xl text-center font-bold text-sm border shadow-inner" style={{ backgroundColor: `${shownStatus.color}15`, color: shownStatus.color, borderColor: `${shownStatus.color}40` }}>
+              {!isHands && !isHold && trackStatus === 'setup' && formStatus.color !== 'yellow' && engineStatus !== 'loading'
+                ? 'Hold still in the start position…'
+                : shownStatus.message}
+            </div>
+
+            <button
+              onClick={handleFinishWorkout}
+              className="w-full py-2.5 bg-accent hover:bg-accent/90 text-black font-extrabold rounded-xl transition-all text-sm text-center shadow-lg shadow-accent/10 hover:scale-[1.02]"
+            >
+              Finish & Save Session
+            </button>
+          </div>
+        ) : null;
+
+        if (!coach && !graphs && !stats) return null;
+        // Desktop: coach bottom-left, graphs + stats stacked bottom-right.
+        // Phone: coach and graphs side by side above the full-width stats.
+        return isWide ? (
+          <div className="absolute inset-x-0 bottom-0 z-10 p-6 flex items-end justify-between gap-4 pointer-events-none">
+            <div>{coach}</div>
+            <div className="w-80 flex flex-col gap-3">
+              {graphs}
+              {stats}
             </div>
           </div>
-
-          <div className="p-2.5 rounded-xl text-center font-bold text-sm border shadow-inner" style={{ backgroundColor: `${shownStatus.color}15`, color: shownStatus.color, borderColor: `${shownStatus.color}40` }}>
-            {shownStatus.message}
+        ) : (
+          <div className="absolute inset-x-0 bottom-0 z-10 p-3 flex flex-col gap-2 pointer-events-none">
+            {(coach || graphs) && (
+              <div className="flex items-end gap-2">
+                {coach}
+                {graphs}
+              </div>
+            )}
+            {stats}
           </div>
-
-          <button
-            onClick={handleFinishWorkout}
-            className="w-full py-2.5 bg-accent hover:bg-accent/90 text-black font-extrabold rounded-xl transition-all text-sm text-center shadow-lg shadow-accent/10 hover:scale-[1.02]"
-          >
-            Finish & Save Session
-          </button>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

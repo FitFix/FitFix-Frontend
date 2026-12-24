@@ -10,6 +10,7 @@
     "prebuild": "npm run copy:mediapipe",
     "build": "vite build",
     "lint": "eslint .",
+    "test:reps": "node scripts/test-rep-counter.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
