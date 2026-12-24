@@ -1,130 +1,100 @@
 import React from 'react';
 import { motion } from 'framer-motion';
-import { Check, X, Zap } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { ArrowLeft, Check } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { getPlans, getPlanStatus, startCheckout, clearSession, rupees, longDate } from '../api/account';
 
-const tiers = [
-  {
-    name: 'Core',
-    price: 'Free',
-    description: 'Perfect for getting started with AI tracking.',
-    features: [
-      'Basic Form Tracking',
-      '5 Exercises Available',
-      'Daily Session Logs',
-      'Community Support'
-    ],
-    missingFeatures: [
-      'Advanced Pose Metrics',
-      'Unlimited Cloud Storage',
-      'Custom Workout Plans'
-    ],
-    cta: 'Get Started',
-    popular: false,
-  },
-  {
-    name: 'Elite',
-    price: '$19.99',
-    period: '/mo',
-    description: 'Unlock full AI capabilities and advanced metrics.',
-    features: [
-      'Advanced 3D Pose Tracking',
-      'All 50+ Exercises Unlocked',
-      'Unlimited Session Logs',
-      'Priority Support & Feedback',
-      'Custom Workout Plans',
-      'Deep Performance Analytics'
-    ],
-    missingFeatures: [],
-    cta: 'Upgrade to Elite',
-    popular: true,
-  }
-];
+const INCLUDED = ['Every AI camera workout', 'Live form coach', 'Automatic rep counting', 'Workouts saved to your progress'];
+const FREE = 'Your weekly workout and diet plan and your past progress stay free on every account.';
 
 export default function Pricing() {
   const navigate = useNavigate();
+  const signedIn = Boolean(localStorage.getItem('token'));
+  const [plans, setPlans] = React.useState(null);
+  const [enabled, setEnabled] = React.useState(true);
+  const [current, setCurrent] = React.useState(null);
+  const [opening, setOpening] = React.useState(null);
+  const [error, setError] = React.useState('');
+
+  React.useEffect(() => {
+    getPlans()
+      .then((data) => { setPlans(data.plans); setEnabled(data.paymentsEnabled); })
+      .catch((err) => setError(err.message));
+    if (localStorage.getItem('token')) getPlanStatus().then(setCurrent).catch(() => {});
+    // Coming back with the browser's Back button restores the page mid-click
+    const reset = () => setOpening(null);
+    window.addEventListener('pageshow', reset);
+    return () => window.removeEventListener('pageshow', reset);
+  }, []);
+
+  const buy = async (planId) => {
+    if (!signedIn) { navigate('/login?next=/pricing'); return; }
+    setOpening(planId);
+    setError('');
+    try {
+      const { url } = await startCheckout(planId);
+      window.location.assign(url); // Razorpay's payment page
+    } catch (err) {
+      if (err.status === 401) { clearSession(); navigate('/login?next=/pricing'); return; }
+      setError(err.message);
+      setOpening(null);
+    }
+  };
+
+  const monthly = plans?.find((p) => p.months === 1);
 
   return (
-    <motion.div 
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      className="min-h-screen py-20 px-4 md:px-8 max-w-7xl mx-auto flex flex-col items-center"
-    >
-      <div className="text-center mb-16">
-        <motion.h1 
-          initial={{ y: -20, opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          transition={{ duration: 0.5 }}
-          className="text-4xl md:text-6xl font-bold tracking-tight mb-4 text-gradient"
-        >
-          Choose Your Level
-        </motion.h1>
-        <motion.p 
-          initial={{ y: -20, opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          transition={{ delay: 0.1, duration: 0.5 }}
-          className="text-gray-400 text-lg max-w-2xl mx-auto"
-        >
-          Upgrade to FitFix Elite for unparalleled AI precision, comprehensive analytics, and unlimited progress tracking.
-        </motion.p>
+    <div className="min-h-screen py-16 px-4 md:px-8 max-w-6xl mx-auto">
+      <Link to={signedIn ? '/dashboard' : '/'} className="inline-flex items-center gap-1.5 text-gray-400 hover:text-white text-sm mb-8"><ArrowLeft size={15} /> {signedIn ? 'Dashboard' : 'Home'}</Link>
+      <div className="text-center mb-12">
+        <h1 className="text-4xl md:text-6xl font-bold tracking-tight mb-2 pb-2 text-gradient">Choose your plan</h1>
+        <p className="text-gray-400 text-lg max-w-2xl mx-auto">Every plan unlocks the same features. Pay once for the time you want; nothing renews automatically.</p>
+        {current?.active && !current.unlimited && (
+          <p className="mt-4 text-accent">You’re active until {longDate(current.expiresAt)}. Anything you buy now is added after that.</p>
+        )}
+        {current?.unlimited && <p className="mt-4 text-accent">Gym owner accounts already have everything unlocked.</p>}
+        {!enabled && <p className="mt-4 text-[#FFB020]">Online payment opens soon.</p>}
+        {error && <p role="alert" className="mt-4 text-red-500">{error}</p>}
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-8 w-full max-w-5xl">
-        {tiers.map((tier, index) => (
-          <motion.div
-            key={tier.name}
-            initial={{ opacity: 0, y: 50 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: index * 0.2 + 0.2, duration: 0.5 }}
-            className={`relative rounded-3xl p-8 glass flex flex-col ${
-              tier.popular ? 'border-accent glow-accent' : 'border-gray-800'
-            }`}
-          >
-            {tier.popular && (
-              <div className="absolute -top-4 left-1/2 -translate-x-1/2 bg-accent text-black font-bold px-4 py-1 rounded-full text-sm flex items-center gap-1 shadow-[0_0_10px_rgba(0,229,255,0.5)]">
-                <Zap size={14} /> MOST POPULAR
-              </div>
-            )}
-            <h3 className="text-2xl font-bold mb-2">{tier.name}</h3>
-            <p className="text-gray-400 mb-6">{tier.description}</p>
-            <div className="mb-8">
-              <span className="text-5xl font-black">{tier.price}</span>
-              {tier.period && <span className="text-gray-400">{tier.period}</span>}
-            </div>
+      {!plans && !error && <p className="text-center text-accent font-bold">Loading plans…</p>}
 
-            <ul className="space-y-4 mb-8 flex-1">
-              {tier.features.map(feature => (
-                <li key={feature} className="flex items-center gap-3">
-                  <div className="bg-accent/20 p-1 rounded-full text-accent">
-                    <Check size={16} />
-                  </div>
-                  <span className="text-gray-200">{feature}</span>
-                </li>
-              ))}
-              {tier.missingFeatures.map(feature => (
-                <li key={feature} className="flex items-center gap-3 opacity-50">
-                  <div className="bg-red-500/20 p-1 rounded-full text-red-400">
-                    <X size={16} />
-                  </div>
-                  <span className="text-gray-400">{feature}</span>
-                </li>
-              ))}
-            </ul>
-
-            <button 
-              onClick={() => navigate('/dashboard')}
-              className={`w-full py-4 rounded-xl font-bold transition-all duration-300 ${
-                tier.popular 
-                  ? 'bg-accent text-black glow-accent-hover hover:bg-[#00b8cc]' 
-                  : 'bg-gray-800 text-white hover:bg-gray-700'
-              }`}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        {plans?.map((plan, index) => {
+          const saving = monthly ? Math.floor((1 - plan.amountPaise / (monthly.amountPaise * plan.months)) * 100) : 0;
+          const best = plan.id === 'yearly';
+          return (
+            <motion.div
+              key={plan.id}
+              initial={{ opacity: 0, y: 30 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: index * 0.1, duration: 0.4 }}
+              className="rounded-3xl p-8 glass flex flex-col"
+              style={best ? { borderColor: 'var(--accent)' } : undefined}
             >
-              {tier.cta}
-            </button>
-          </motion.div>
-        ))}
+              <div className="flex items-center justify-between mb-4 min-h-7">
+                <h2 className="text-2xl font-bold">{plan.name}</h2>
+                {saving > 0 && <span className="bg-accent/15 text-accent text-sm font-bold px-3 py-1 rounded-full">Save {saving}%</span>}
+              </div>
+              <p className="text-5xl font-black">{rupees(plan.amountPaise)}</p>
+              <p className="text-gray-400 mt-2 mb-6">for {plan.months === 1 ? '1 month' : `${plan.months} months`}</p>
+              <ul className="space-y-3 mb-8 flex-1">
+                {INCLUDED.map((feature) => (
+                  <li key={feature} className="flex items-center gap-3 text-gray-200"><Check size={16} className="text-accent shrink-0" /> {feature}</li>
+                ))}
+              </ul>
+              <button
+                onClick={() => buy(plan.id)}
+                disabled={!enabled || Boolean(opening) || current?.unlimited}
+                className={`w-full py-4 rounded-xl font-bold transition-all disabled:opacity-50 disabled:cursor-not-allowed ${best ? 'bg-accent text-black glow-accent-hover' : 'bg-gray-800 text-white hover:bg-gray-700'}`}
+              >
+                {opening === plan.id ? 'Opening Razorpay…' : `Choose ${plan.name.toLowerCase()}`}
+              </button>
+            </motion.div>
+          );
+        })}
       </div>
-    </motion.div>
+      <p className="text-center text-gray-500 text-sm mt-8">{FREE}</p>
+    </div>
   );
 }

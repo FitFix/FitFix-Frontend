@@ -8,7 +8,8 @@
     "start:render": "bash start.sh",
     "build:render": "python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && npm install",
     "dev": "nodemon server.js",
-    "check": "node --check server.js && node --check routes/authRoutes.js && node --check routes/adminRoutes.js && node --check routes/aiRoutes.js && node --check routes/workoutRoutes.js"
+    "test": "node --test --test-timeout=60000 test/membership.test.js",
+    "check": "node --check app.js && node --check routes/billingRoutes.js && node --check server.js && node --check routes/authRoutes.js && node --check routes/adminRoutes.js && node --check routes/aiRoutes.js && node --check routes/workoutRoutes.js"
   },
   "keywords": [],
   "author": "",
@@ -21,12 +22,14 @@
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
+    "google-auth-library": "^11.4.1",
     "jsonwebtoken": "^9.0.3",
     "mongodb": "^7.3.0",
     "mongoose": "^9.5.0",
     "socket.io": "^4.8.3"
   },
   "devDependencies": {
+    "mongodb-memory-server-core": "^12.1.0",
     "nodemon": "^3.1.14"
   }
 }

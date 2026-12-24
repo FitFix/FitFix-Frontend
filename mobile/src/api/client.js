@@ -22,7 +22,7 @@ export const apiFetch = async (endpoint, options = {}) => {
   });
 
   if (!res.ok) {
-    throw new Error(data.error || 'API Request failed');
+    throw Object.assign(new Error(data.error || 'API Request failed'), { code: data.code });
   }
 
   return data;

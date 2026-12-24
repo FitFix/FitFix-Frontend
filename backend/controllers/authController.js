@@ -5,8 +5,64 @@ const Gym = require('../models/Gym');
 const Trainer = require('../models/Trainer');
 const { getJwtSecret, getAdminAccessToken, safeEqual } = require('../config/security');
 
-const createToken = (_id) => {
-  return jwt.sign({ _id }, getJwtSecret(), { expiresIn: '3d' });
+const codes = require('../services/codeService');
+const emailService = require('../services/emailService');
+const googleService = require('../services/googleService');
+
+const MIN_PASSWORD_LENGTH = 8;
+
+const createToken = (_id, tokenVersion = 0) => {
+  return jwt.sign({ _id, v: tokenVersion }, getJwtSecret(), { expiresIn: '3d' });
+};
+
+// Request fields must be plain text: an object here could become a database query.
+const text = (value) => (typeof value === 'string' ? value.trim() : '');
+const cleanEmail = (value) => text(value).toLowerCase();
+const isEmail = (value) => value.length <= 254 && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value);
+
+/** "98765 43210", "098765 43210" and "+91 98765-43210" all become +919876543210. Null if invalid. */
+const normalizePhone = (value) => {
+  const digits = text(value).replace(/[\s().-]/g, '');
+  if (/^[6-9]\d{9}$/.test(digits)) return `+91${digits}`;
+  if (/^0[6-9]\d{9}$/.test(digits)) return `+91${digits.slice(1)}`;
+  if (/^91[6-9]\d{9}$/.test(digits)) return `+${digits}`;
+  if (/^\+91/.test(digits)) return /^\+91[6-9]\d{9}$/.test(digits) ? digits : null;
+  return /^\+[1-9]\d{7,14}$/.test(digits) ? digits : null;
+};
+
+const accountView = (user) => ({
+  _id: user._id,
+  email: user.email,
+  name: user.name,
+  phone: user.phone,
+  gymId: user.gymId,
+  role: user.role,
+  subscriptionExpiry: user.subscriptionExpiry
+});
+const sessionView = (user) => ({ ...accountView(user), token: createToken(user._id, user.tokenVersion) });
+
+// Self-registered members join the first gym (no gym selection/invite yet).
+const defaultGym = async () => {
+  const gym = await Gym.findOne();
+  if (gym) return gym;
+  // Placeholder owner account nobody can log in to (random password).
+  return Gym.create({
+    name: 'FitFix HQ',
+    adminEmail: 'hq@fitfix.com',
+    passwordHash: await bcrypt.hash(require('crypto').randomBytes(32).toString('hex'), 10),
+    subscriptionStatus: 'active'
+  });
+};
+
+const sendCodeOrFail = async (res, email, purpose) => {
+  try {
+    await codes.issue(email, purpose);
+    return true;
+  } catch (err) {
+    console.error('Code email failed:', err.message);
+    res.status(502).json({ error: 'We could not send the email. Please try again in a moment.' });
+    return false;
+  }
 };
 
 class AuthController {
@@ -105,153 +161,284 @@ class AuthController {
     }
   }
 
+  // What the sign-in page should offer. Nothing here is secret.
+  getConfig(req, res) {
+    res.json({
+      googleClientId: googleService.isConfigured() ? process.env.GOOGLE_CLIENT_ID : null,
+      emailCodes: emailService.isConfigured()
+    });
+  }
+
   async login(req, res) {
-    const { email, password } = req.body;
+    const email = cleanEmail(req.body?.email);
+    const password = req.body?.password;
 
     try {
-      if (!email || !password) {
+      if (!email || typeof password !== 'string' || !password) {
         return res.status(400).json({ error: 'Email and password are required' });
       }
 
-      const emailClean = email.toLowerCase().trim();
-      let user = await User.findOne({ email: emailClean });
-      let role = 'user';
-      let match = false;
+      let user = await User.findOne({ email });
 
       if (user) {
-        match = await bcrypt.compare(password, user.passwordHash);
-        if (!match) {
+        if (!user.passwordHash) {
+          return res.status(400).json({ error: 'This account has no password. Use "Continue with Google", or "Forgot password" to set one.' });
+        }
+        if (!(await bcrypt.compare(password, user.passwordHash))) {
           return res.status(400).json({ error: 'Invalid login credentials' });
         }
-        role = user.role;
+        if (user.emailVerified === false) {
+          if (!(await sendCodeOrFail(res, email, 'signup'))) return;
+          return res.json({ needsCode: true, email });
+        }
       } else {
-        const gym = await Gym.findOne({ adminEmail: emailClean });
-        if (gym) {
-          match = await bcrypt.compare(password, gym.passwordHash);
-          if (!match) {
-            return res.status(400).json({ error: 'Invalid login credentials' });
-          }
-          user = await User.create({
-            name: gym.name,
-            email: emailClean,
-            passwordHash: gym.passwordHash,
-            gymId: gym._id,
-            role: 'admin'
-          });
-          role = 'admin';
-        } else {
+        const gym = await Gym.findOne({ adminEmail: email });
+        if (!gym || !(await bcrypt.compare(password, gym.passwordHash))) {
           return res.status(400).json({ error: 'Invalid login credentials' });
         }
+        user = await User.create({
+          name: gym.name,
+          email,
+          passwordHash: gym.passwordHash,
+          gymId: gym._id,
+          role: 'admin'
+        });
       }
 
-      if (role === 'user') {
-        const now = new Date();
-        if (!user.subscriptionExpiry || user.subscriptionExpiry < now) {
-          return res.status(403).json({ error: 'Access Denied: Subscription Expired.' });
-        }
-      }
-
-      const token = createToken(user._id);
-      res.status(200).json({
-        _id: user._id,
-        email: user.email,
-        token,
-        name: user.name,
-        phone: user.phone,
-        gymId: user.gymId,
-        role: user.role,
-        subscriptionExpiry: user.subscriptionExpiry
-      });
+      // Members without an active plan can log in; the paid features themselves
+      // are locked (see requireActivePlan).
+      res.status(200).json(sessionView(user));
     } catch (error) {
-      res.status(400).json({ error: error.message });
+      console.error(error);
+      res.status(500).json({ error: 'Could not log in. Please try again.' });
     }
   }
 
   async register(req, res) {
-    const { name, email, password, adminToken, gymName } = req.body;
+    const name = text(req.body?.name);
+    const email = cleanEmail(req.body?.email);
+    const password = req.body?.password;
+    const adminToken = text(req.body?.adminToken);
+    const gymName = text(req.body?.gymName);
 
     try {
-      if (!name || !email || !password) {
-        return res.status(400).json({ error: 'Name, email, and password are required' });
+      if (!name || name.length > 120) return res.status(400).json({ error: 'Please enter your name' });
+      if (!isEmail(email)) return res.status(400).json({ error: 'Please enter a valid email address' });
+      if (typeof password !== 'string' || password.length < MIN_PASSWORD_LENGTH) {
+        return res.status(400).json({ error: `Use a password of at least ${MIN_PASSWORD_LENGTH} characters` });
       }
+      const phone = text(req.body?.phone) ? normalizePhone(req.body.phone) : undefined;
+      if (phone === null) return res.status(400).json({ error: 'Please enter a valid phone number' });
 
-      const emailClean = email.toLowerCase().trim();
       // Also block gym-owner emails: a member account with that email would
       // shadow the owner at /login and lock them out of their gym.
       const [existingUser, existingGym] = await Promise.all([
-        User.findOne({ email: emailClean }),
-        Gym.exists({ adminEmail: emailClean })
+        User.findOne({ email }),
+        Gym.exists({ adminEmail: email })
       ]);
-      if (existingUser || existingGym) {
+      // An address nobody has confirmed yet doesn't belong to anyone: sign up again freely.
+      const unconfirmed = existingUser?.emailVerified === false;
+      if ((existingUser && !unconfirmed) || existingGym) {
         return res.status(400).json({ error: 'Email already registered' });
       }
 
       // Becoming a gym owner needs the private ADMIN_ACCESS_TOKEN. With no
       // token configured, owner self-registration is disabled.
-      const wantsAdmin = typeof adminToken === 'string' && adminToken.trim() !== '';
       const adminSecret = getAdminAccessToken();
-      if (wantsAdmin && (!adminSecret || !safeEqual(adminToken.trim(), adminSecret))) {
+      if (adminToken && (!adminSecret || !safeEqual(adminToken, adminSecret))) {
         return res.status(403).json({ error: 'Invalid admin access token' });
       }
 
-      const salt = await bcrypt.genSalt(10);
-      const passwordHash = await bcrypt.hash(password, salt);
+      const passwordHash = await bcrypt.hash(password, 10);
 
-      let role = 'user';
-      let gymId = null;
-
-      if (wantsAdmin) {
-        role = 'admin';
-        const nameOfGym = gymName ? gymName.trim() : `${name}'s Gym`;
+      if (adminToken) {
+        if (unconfirmed) await User.deleteOne({ _id: existingUser._id, emailVerified: false });
         const gym = await Gym.create({
-          name: nameOfGym,
-          adminEmail: emailClean,
+          name: gymName || `${name}'s Gym`,
+          adminEmail: email,
           passwordHash,
           subscriptionStatus: 'active'
         });
-        gymId = gym._id;
-      } else {
-        // NOTE: self-registered members join the first gym. That's a product
-        // decision (no gym selection/invite yet), but they can no longer use
-        // any admin endpoints (see requireRole in routes/adminRoutes.js).
-        let gym = await Gym.findOne();
-        if (!gym) {
-          // Placeholder owner account nobody can log in to (random password).
-          gym = await Gym.create({
-            name: 'FitFix HQ',
-            adminEmail: 'hq@fitfix.com',
-            passwordHash: await bcrypt.hash(require('crypto').randomBytes(32).toString('hex'), 10),
-            subscriptionStatus: 'active'
-          });
-        }
-        gymId = gym._id;
+        const owner = await User.create({ name, email, phone, passwordHash, gymId: gym._id, role: 'admin' });
+        return res.status(201).json(sessionView(owner));
       }
 
-      const expiry = new Date();
-      expiry.setMonth(expiry.getMonth() + 3);
+      const needsCode = emailService.isConfigured();
+      let user;
+      if (unconfirmed) {
+        user = await User.findOneAndUpdate(
+          { _id: existingUser._id, emailVerified: false },
+          { name, phone, passwordHash, ...(needsCode ? {} : { $unset: { emailVerified: 1 } }) },
+          { returnDocument: 'after' }
+        );
+        if (!user) return res.status(400).json({ error: 'Email already registered' });
+      } else {
+        const gym = await defaultGym();
+        user = await User.create({
+          name, email, phone, passwordHash, gymId: gym._id, role: 'user',
+          // No free access: camera workouts unlock with the first payment.
+          emailVerified: needsCode ? false : undefined
+        });
+      }
 
-      const user = await User.create({
-        name,
-        email: emailClean,
-        passwordHash,
-        gymId,
-        role,
-        subscriptionExpiry: role === 'admin' ? undefined : expiry
-      });
-
-      const token = createToken(user._id);
-
-      res.status(201).json({
-        _id: user._id,
-        email: user.email,
-        token,
-        name: user.name,
-        gymId: user.gymId,
-        role: user.role,
-        subscriptionExpiry: user.subscriptionExpiry
-      });
+      if (needsCode) {
+        if (!(await sendCodeOrFail(res, email, 'signup'))) return;
+        return res.status(201).json({ needsCode: true, email });
+      }
+      res.status(201).json(sessionView(user));
     } catch (error) {
-      res.status(400).json({ error: error.message });
+      if (error.code === 11000) return res.status(400).json({ error: 'Email already registered' });
+      console.error(error);
+      res.status(500).json({ error: 'Could not create the account. Please try again.' });
+    }
+  }
+
+  // Finishes a sign-up. The password is asked for again (the page still has it)
+  // so that a code can only ever confirm the password its owner chose.
+  async verifyEmail(req, res) {
+    const email = cleanEmail(req.body?.email);
+    const password = req.body?.password;
+    try {
+      const user = email ? await User.findOne({ email, emailVerified: false }) : null;
+      if (!user || typeof password !== 'string' || !(await bcrypt.compare(password, user.passwordHash || ''))) {
+        return res.status(400).json({ error: 'Please sign up or log in again' });
+      }
+      if (!(await codes.consume(email, 'signup', text(req.body?.code)))) {
+        return res.status(400).json({ error: 'That code is wrong or has expired' });
+      }
+      const verified = await User.findOneAndUpdate(
+        { _id: user._id, passwordHash: user.passwordHash },
+        { emailVerified: true },
+        { returnDocument: 'after' }
+      );
+      if (!verified) return res.status(400).json({ error: 'Please sign up or log in again' });
+      res.json(sessionView(verified));
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: 'Could not confirm the email. Please try again.' });
+    }
+  }
+
+  async forgotPassword(req, res) {
+    const email = cleanEmail(req.body?.email);
+    if (!isEmail(email)) return res.status(400).json({ error: 'Please enter a valid email address' });
+    if (!emailService.isConfigured()) {
+      return res.status(503).json({ error: 'Password reset by email is not available yet. Please contact us.' });
+    }
+    // Same answer whether or not the account exists, and without waiting, so
+    // this can't be used to find out who has an account.
+    res.json({ sent: true });
+    try {
+      if (await User.exists({ email })) await codes.issue(email, 'reset');
+    } catch (error) {
+      console.error('Reset email failed:', error.message);
+    }
+  }
+
+  async resetPassword(req, res) {
+    const email = cleanEmail(req.body?.email);
+    const password = req.body?.password;
+    try {
+      if (typeof password !== 'string' || password.length < MIN_PASSWORD_LENGTH) {
+        return res.status(400).json({ error: `Use a password of at least ${MIN_PASSWORD_LENGTH} characters` });
+      }
+      if (!email || !(await codes.consume(email, 'reset', text(req.body?.code)))) {
+        return res.status(400).json({ error: 'That code is wrong or has expired' });
+      }
+      const passwordHash = await bcrypt.hash(password, 10);
+      const user = await User.findOneAndUpdate(
+        { email },
+        { passwordHash, emailVerified: true, $inc: { tokenVersion: 1 } }, // signs out other devices
+        { returnDocument: 'after' }
+      );
+      if (!user) return res.status(400).json({ error: 'That code is wrong or has expired' });
+      if (user.role === 'admin') await Gym.updateOne({ _id: user.gymId, adminEmail: email }, { passwordHash });
+      res.json(sessionView(user));
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: 'Could not reset the password. Please try again.' });
+    }
+  }
+
+  async google(req, res) {
+    if (!googleService.isConfigured()) return res.status(503).json({ error: 'Google sign-in is not available yet' });
+
+    let identity;
+    try {
+      identity = await googleService.verify(text(req.body?.credential));
+    } catch {
+      return res.status(401).json({ error: 'Google sign-in failed. Please try again.' });
+    }
+    const email = cleanEmail(identity.email);
+    if (!identity.googleId || !email || !identity.emailVerified) {
+      return res.status(401).json({ error: 'Your Google account has no confirmed email address' });
+    }
+
+    try {
+      let user = await User.findOne({ googleId: identity.googleId });
+      if (!user) {
+        const [sameEmail, ownerEmail] = await Promise.all([
+          User.findOne({ email }),
+          Gym.exists({ adminEmail: email })
+        ]);
+        if (ownerEmail || sameEmail?.role === 'admin') {
+          return res.status(400).json({ error: 'Gym owner accounts sign in with email and password' });
+        }
+        if (sameEmail) {
+          // If nobody ever proved they own this email, whoever set the password
+          // might be someone else. Google just proved it, so drop that password.
+          const trusted = sameEmail.emailVerified === true;
+          user = await User.findOneAndUpdate(
+            { _id: sameEmail._id },
+            {
+              googleId: identity.googleId,
+              emailVerified: true,
+              ...(trusted ? {} : { $unset: { passwordHash: 1 }, $inc: { tokenVersion: 1 } })
+            },
+            { returnDocument: 'after' }
+          );
+        } else {
+          const gym = await defaultGym();
+          user = await User.create({
+            name: text(identity.name).slice(0, 120) || email.split('@')[0],
+            email,
+            googleId: identity.googleId,
+            emailVerified: true,
+            gymId: gym._id,
+            role: 'user'
+          });
+        }
+      }
+      res.json(sessionView(user));
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: 'Google sign-in failed. Please try again.' });
+    }
+  }
+
+  async getMe(req, res) {
+    try {
+      const user = await User.findById(req.user._id);
+      if (!user) return res.status(404).json({ error: 'Account not found' });
+      res.json(accountView(user));
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: 'Could not load your account' });
+    }
+  }
+
+  async updateMe(req, res) {
+    try {
+      const name = text(req.body?.name);
+      if (!name || name.length > 120) return res.status(400).json({ error: 'Please enter your name' });
+      const phone = text(req.body?.phone) ? normalizePhone(req.body.phone) : '';
+      if (phone === null) return res.status(400).json({ error: 'Please enter a valid phone number' });
+      const user = await User.findByIdAndUpdate(req.user._id, { name, phone }, { returnDocument: 'after' });
+      if (!user) return res.status(404).json({ error: 'Account not found' });
+      res.json(accountView(user));
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: 'Could not save your details' });
     }
   }
 
