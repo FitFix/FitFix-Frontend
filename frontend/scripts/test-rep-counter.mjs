@@ -1,0 +1,307 @@
+// Synthetic tests for the rep counter: noise, glitches, bounces, tracking
+// dropouts, fatigue, half reps, one/both/alternating arms, and a simulated 3D
+// body seen from many camera positions. Run: npm run test:reps
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import path from 'node:path';
+
+const src = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src');
+const imp = (p) => import(pathToFileURL(path.join(src, p)).href);
+const { createWorkoutTracker } = await imp('engine/workoutTracker.js');
+const { measureSignals, getSignalConfig } = await imp('engine/exerciseSignals.js');
+const { POSE_INDEX } = await imp('vision/landmarks.js');
+const rules = (await imp('engine/ExerciseLogic.js')).default;
+const { createFormCoach } = await imp('engine/formCoach.js');
+const { createPlacementMonitor } = await imp('engine/placement.js');
+
+let seed = 12345;
+const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+const gauss = () => { let u = 0, v = 0; while (!u) u = rnd(); while (!v) v = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+
+// One rep shape: 0 -> amp -> 0 over `period`, with hold at top fraction.
+function repShape(t, period, amp, holdTop = 0.15) {
+  const ph = (t % period) / period;
+  if (ph < holdTop) return 0;
+  const q = (ph - holdTop) / (1 - holdTop);
+  return amp * (1 - Math.cos(2 * Math.PI * q)) / 2;
+}
+
+function run(id, frames) {
+  const tr = createWorkoutTracker(rules[id], id);
+  const rejects = {};
+  for (const f of frames) {
+    const r = tr.update(f);
+    if (r.rejected) rejects[r.rejected] = (rejects[r.rejected] || 0) + 1;
+  }
+  return { reps: tr.reps, rejects, log: tr.repLog };
+}
+
+// Build lane frames: lead-in still 1.2s, then reps.
+function laneFrames({ fps = 30, reps = 10, period = 2, amps = null, noise = 0.03, extra = () => 0,
+  drop = 0, spikes = 0, spikeLen = 1, lanes = ['main'], laneFn = null, leadIn = 1.2, tail = 1.5 }) {
+  const frames = [];
+  const dt = 1000 / fps;
+  const total = leadIn + reps * period + tail;
+  let spikeLeft = 0, spikeVal = 0, dropLeft = 0;
+  for (let t = 0; t < total * 1000; t += dt) {
+    const s = t / 1000 - leadIn;
+    const k = Math.floor(s / period);
+    const lanesOut = {};
+    if (dropLeft <= 0 && rnd() < drop) dropLeft = Math.round((0.15 + rnd() * 0.35) * fps);
+    if (spikeLeft <= 0 && rnd() < spikes) { spikeLeft = spikeLen; spikeVal = (rnd() < 0.5 ? -1 : 1) * (0.6 + rnd() * 0.4); }
+    for (const ln of lanes) {
+      let p = 0;
+      if (s >= 0 && k < reps) {
+        const amp = amps ? amps[k] : 1;
+        p = laneFn ? laneFn(ln, s, period, amp) : repShape(s, period, amp);
+      }
+      p += extra(s, k) + noise * gauss();
+      if (spikeLeft > 0) p += spikeVal;
+      lanesOut[ln] = { progress: p, measured: dropLeft <= 0, quality: 0.9 };
+    }
+    if (spikeLeft > 0) spikeLeft -= 1;
+    if (dropLeft > 0) dropLeft -= 1;
+    frames.push({ now: t, lanes: lanesOut, angle: 120 });
+  }
+  return frames;
+}
+
+const results = [];
+const check = (name, got, want) => {
+  const ok = got.reps === want;
+  results.push(ok);
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}: ${got.reps}/${want}${Object.keys(got.rejects).length ? '  rejected ' + JSON.stringify(got.rejects) : ''}`);
+};
+
+for (let trial = 0; trial < 3; trial++) {
+  seed = 1000 + trial * 77;
+  console.log(`\n--- trial ${trial + 1} ---`);
+  check('squat clean', run('squat', laneFrames({})), 10);
+  check('squat noisy 0.06', run('squat', laneFrames({ noise: 0.06 })), 10);
+  check('squat bounce at bottom', run('squat', laneFrames({
+    extra: (s) => { const ph = ((s % 2) / 2); return ph > 0.5 && ph < 0.65 ? -0.15 * Math.sin((ph - 0.5) / 0.15 * Math.PI) : 0; } })), 10);
+  check('squat 1-frame spikes', run('squat', laneFrames({ spikes: 0.03 })), 10);
+  check('squat 2-frame glitches', run('squat', laneFrames({ spikes: 0.02, spikeLen: 2 })), 10);
+  check('squat tracking dropouts', run('squat', laneFrames({ drop: 0.02 })), 10);
+  check('squat small range (55%)', run('squat', laneFrames({ amps: Array(10).fill(0.55) })), 10);
+  check('squat fatigue 1.0 -> 0.6', run('squat', laneFrames({ amps: Array.from({ length: 10 }, (_, i) => 1 - i * 0.045) })), 10);
+  check('squat 8 full + 2 quarter reps', run('squat', laneFrames({ amps: [1, 1, 1, 0.22, 1, 1, 0.25, 1, 1, 1] })), 8);
+  check('squat slow 6s reps', run('squat', laneFrames({ period: 6, reps: 5 })), 5);
+  check('squat 15 fps', run('squat', laneFrames({ fps: 15 })), 10);
+  check('curl fast 0.9s reps', run('bicep_curl', laneFrames({ period: 0.9, lanes: ['left'] })), 10);
+  check('curl 12 fps fast', run('bicep_curl', laneFrames({ fps: 12, period: 1.1, lanes: ['left'] })), 10);
+  check('standing still, noise only 20s', run('squat', laneFrames({ reps: 0, tail: 20, noise: 0.05 })), 0);
+  // Both arms together (right lags 150 ms): one rep each time.
+  check('curl both arms together', run('bicep_curl', laneFrames({ lanes: ['left', 'right'],
+    laneFn: (ln, s, per, amp) => repShape(Math.max(0, s - (ln === 'right' ? 0.15 : 0)), per, amp) })), 10);
+  // Alternating arms: left on even reps, right on odd -> 10 reps total.
+  check('curl alternating arms', run('bicep_curl', laneFrames({ lanes: ['left', 'right'],
+    laneFn: (ln, s, per, amp) => { const k = Math.floor(s / per); return (k % 2 === 0) === (ln === 'left') ? repShape(s, per, amp) : 0; } })), 10);
+  // Moving around before getting still (setup): must not count.
+  const setup = laneFrames({ leadIn: 3, extra: (s) => (s < -0.8 ? 0.5 * Math.sin(s * 9) : 0) });
+  check('setup wobble then 10 reps', run('squat', setup), 10);
+  // Legacy angle input (cloud fallback)
+  const legacy = laneFrames({}).map((f) => ({ now: f.now, angle: 172 - f.lanes.main.progress * 87, measured: true }));
+  check('legacy angle input', run('squat', legacy), 10);
+}
+
+/* ---------- End-to-end: synthetic 3D body, any camera angle ---------- */
+// Minimal 3D skeleton (metres, y up), facing +z.
+function body(exercise, p) {
+  const P = {};
+  const set = (n, x, y, z) => { P[n] = { x, y, z }; };
+  const sh = 0.2, hipW = 0.12;
+  if (exercise === 'squat') {
+    const knee = (172 - p * 87) * Math.PI / 180; // knee interior angle
+    const thighA = (Math.PI - knee) * 0.55;       // thigh tilt from vertical
+    const shinA = (Math.PI - knee) - thighA;
+    for (const [side, sx] of [['left', hipW], ['right', -hipW]]) {
+      const ankle = { x: sx, y: 0, z: 0 };
+      const kneeP = { x: sx, y: 0.45 * Math.cos(shinA), z: 0.45 * Math.sin(shinA) };
+      const hipP = { x: sx, y: kneeP.y + 0.45 * Math.cos(thighA), z: kneeP.z - 0.45 * Math.sin(thighA) };
+      const lean = thighA * 0.9;
+      const shP = { x: side === 'left' ? sh : -sh, y: hipP.y + 0.5 * Math.cos(lean), z: hipP.z + 0.5 * Math.sin(lean) };
+      set(`${side}_ankle`, ankle.x, ankle.y, ankle.z);
+      set(`${side}_knee`, kneeP.x, kneeP.y, kneeP.z);
+      set(`${side}_hip`, hipP.x, hipP.y, hipP.z);
+      set(`${side}_shoulder`, shP.x, shP.y, shP.z);
+      set(`${side}_elbow`, shP.x, shP.y - 0.28, shP.z + 0.05);
+      set(`${side}_wrist`, shP.x, shP.y - 0.5, shP.z + 0.1);
+    }
+  } else { // bicep curl, both arms, standing
+    const elbowAng = (160 - p * 115) * Math.PI / 180;
+    for (const [side, sx] of [['left', sh], ['right', -sh]]) {
+      set(`${side}_ankle`, sx * 0.6, 0, 0); set(`${side}_knee`, sx * 0.6, 0.45, 0); set(`${side}_hip`, sx * 0.6, 0.9, 0);
+      set(`${side}_shoulder`, sx, 1.4, 0);
+      set(`${side}_elbow`, sx, 1.12, 0);
+      const fa = Math.PI - elbowAng; // forearm rotation forward from straight down
+      set(`${side}_wrist`, sx, 1.12 - 0.26 * Math.cos(fa), 0.26 * Math.sin(fa));
+    }
+  }
+  return P;
+}
+
+function rotate(pt, yaw, pitch, roll) {
+  let { x, y, z } = pt;
+  [x, z] = [x * Math.cos(yaw) + z * Math.sin(yaw), -x * Math.sin(yaw) + z * Math.cos(yaw)];
+  [y, z] = [y * Math.cos(pitch) - z * Math.sin(pitch), y * Math.sin(pitch) + z * Math.cos(pitch)];
+  [x, y] = [x * Math.cos(roll) - y * Math.sin(roll), x * Math.sin(roll) + y * Math.cos(roll)];
+  return { x, y, z };
+}
+
+function poseFrames(exercise, yawDeg, pitchDeg, rollDeg, { reps = 8, period = 2.2, fps = 30, worldNoise = 0.012, occludeFar = true } = {}) {
+  const frames = [];
+  const cfg = getSignalConfig(exercise);
+  const total = 1.2 + reps * period + 1.5;
+  const [yaw, pitch, roll] = [yawDeg, pitchDeg, rollDeg].map((d) => d * Math.PI / 180);
+  for (let t = 0; t < total * 1000; t += 1000 / fps) {
+    const s = t / 1000 - 1.2;
+    const p = s >= 0 && s < reps * period ? repShape(s, period, 1) : 0;
+    const B = body(exercise, p);
+    const world = Array(33).fill(null).map(() => ({ x: 0, y: 0, z: 0, visibility: 0.1 }));
+    const image = Array(33).fill(null).map(() => ({ x: 0.5, y: 0.5, z: 0, visibility: 0.1 }));
+    for (const [name, pt] of Object.entries(B)) {
+      const r = rotate(pt, yaw, pitch, roll);
+      const i = POSE_INDEX[name];
+      // MediaPipe world: y down. Camera at z=+3 looking -z.
+      world[i] = { x: r.x + worldNoise * gauss(), y: -r.y + worldNoise * gauss(), z: -r.z + worldNoise * 2 * gauss() };
+      const depth = 3 - r.z;
+      // far side less visible when turned sideways
+      const sideSign = name.startsWith('left') ? 1 : -1;
+      const facing = Math.sin(yaw) * sideSign; // >0: this side turned away
+      const vis = occludeFar && facing > 0.5 ? 0.55 + 0.1 * rnd() : 0.92;
+      image[i] = { x: 0.5 + r.x / depth, y: 0.5 - (r.y - 0.8) / depth, z: 0, visibility: vis };
+    }
+    const sig = measureSignals(cfg, { image, world, aspect: 16 / 9 });
+    frames.push({ now: t, lanes: sig.lanes, angle: sig.displayAngle, posture: sig.posture });
+  }
+  return frames;
+}
+
+console.log('\n--- end-to-end 3D, varied camera placement ---');
+for (const ex of ['squat', 'bicep_curl']) {
+  for (const [yaw, pitch, roll] of [[0, 0, 0], [45, 0, 0], [90, 0, 0], [-60, 20, 0], [30, -25, 0], [0, 0, 90], [135, 10, 15]]) {
+    seed = 999 + yaw + pitch * 3 + roll * 7;
+    check(`${ex} yaw ${yaw} pitch ${pitch} roll ${roll}`, run(ex, poseFrames(ex, yaw, pitch, roll)), 8);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Form coach: posture checks give the right verdict (thresholds measured on
+// real clips, see engine/formCoach.js).
+console.log('\n--- form coach ---');
+// pts: { name: [x, y, z] } used for both world (metres, y down) and image
+// (x, y in 0..1, y down); unlisted landmarks are invisible.
+function makePose(pts) {
+  const image = Array(33).fill(null).map(() => ({ x: 0.5, y: 0.5, z: 0, visibility: 0.1 }));
+  const world = Array(33).fill(null).map(() => ({ x: 0, y: 0, z: 0 }));
+  for (const [name, [x, y, z = 0]] of Object.entries(pts)) {
+    image[POSE_INDEX[name]] = { x, y, z: 0, visibility: 0.95 };
+    world[POSE_INDEX[name]] = { x, y, z };
+  }
+  return { image, world, aspect: 1 };
+}
+const both = (name, x, y, z = 0, dx = 0.04) => ({ [`left_${name}`]: [x - dx, y, z], [`right_${name}`]: [x + dx, y, z] });
+const formCheck = (name, got, want) => {
+  const ok = !!got && got.color === want.color && (want.ok === undefined || (got.ok ?? true) === want.ok) && (!want.has || got.message.includes(want.has));
+  results.push(ok);
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}: ${got ? `${got.message} [${got.color}${got.ok === false ? ', not ok' : ''}]` : 'null'}`);
+};
+// Side-view plank, hips offset from the shoulder-ankle line (body length 0.6).
+const plankPose = (hipOffset) => makePose({ ...both('shoulder', 0.2, 0.5), ...both('hip', 0.5, 0.5 + hipOffset * 0.6), ...both('ankle', 0.8, 0.5) });
+for (const [off, want] of [[0, { color: 'green' }], [-0.06, { color: 'yellow', ok: true }], [-0.13, { color: 'red', ok: false }], [0.13, { color: 'red', ok: false }]]) {
+  formCheck(`plank hips ${off > 0 ? 'sag' : off < 0 ? 'pike' : 'level'} ${off}`, createFormCoach('plank').update({ pose: plankPose(off), progress: null, now: 0 }), want);
+}
+// Squat: one rep to a given thigh angle (deg below horizontal at the bottom).
+function squatRep(bottomThigh) {
+  const coach = createFormCoach('squat');
+  const out = {};
+  const frames = 60;
+  for (let i = 0; i <= frames; i++) {
+    const p = Math.sin((Math.PI * i) / frames);
+    const thigh = 80 - p * (80 - bottomThigh);
+    const r = (thigh * Math.PI) / 180;
+    const pose = makePose({ ...both('shoulder', 0.5, 0.2, 0.05), ...both('hip', 0.5, 0.5), ...both('knee', 0.5, 0.5 + 0.4 * Math.sin(r), -0.4 * Math.cos(r)) });
+    const f = coach.update({ pose, progress: p, now: i * 33 });
+    if (i === frames / 2) out.bottom = f;
+    if (i === frames) out.after = f;
+  }
+  return out;
+}
+const half = squatRep(40);
+formCheck('half squat: at the bottom', half.bottom, { color: 'yellow', has: 'parallel' });
+formCheck('half squat: after the rep', half.after, { color: 'yellow', has: 'deeper' });
+const deep = squatRep(5);
+formCheck('deep squat: at the bottom', deep.bottom, { color: 'green', has: 'depth' });
+// Pull-up: chin over the bar or not (wrists at y 0.2).
+function pullupTop(mouthY) {
+  const coach = createFormCoach('pullup');
+  const pose = makePose({ ...both('wrist', 0.5, 0.2, 0, 0.15), mouth_left: [0.49, mouthY], mouth_right: [0.51, mouthY] });
+  coach.update({ pose, progress: 0.5, now: 0 });
+  return coach.update({ pose, progress: 0.95, now: 33 });
+}
+formCheck('pull-up chin over the bar', pullupTop(0.15), { color: 'green' });
+formCheck('pull-up chin below the bar', pullupTop(0.3), { color: '#00E5FF', has: 'higher' });
+// Lateral raise: arms far above shoulder height.
+const raisePose = (deg) => {
+  const r = (deg * Math.PI) / 180;
+  return makePose({ ...both('hip', 0.5, 0.8, 0, 0.1), ...both('shoulder', 0.5, 0.4, 0, 0.1),
+    left_elbow: [0.4 - 0.3 * Math.sin(r), 0.4 + 0.3 * Math.cos(r)], right_elbow: [0.6 + 0.3 * Math.sin(r), 0.4 + 0.3 * Math.cos(r)] });
+};
+formCheck('lateral raise to 145 deg', createFormCoach('lateral_raise').update({ pose: raisePose(145), progress: 1.3, now: 0 }), { color: 'yellow', has: 'Too high' });
+formCheck('lateral raise to 95 deg', createFormCoach('lateral_raise').update({ pose: raisePose(95), progress: 1, now: 0 }), { color: 'green' });
+
+// ---------------------------------------------------------------------------
+// Placement warnings: only when the view is poor, the person is moving and
+// no rep is counting; the advice names the right fix.
+console.log('\n--- placement warnings ---');
+// Front-view curls with both arms. dy shifts the body down (camera too
+// close: elbows/hands past the bottom edge); elbowVis hides the elbows.
+function curlPose(t, { dy = 0, elbowVis = 0.95, move = true, cropEvery = 0 } = {}) {
+  const th = move ? ((1 - Math.cos((2 * Math.PI * t) / 2.5)) / 2) * 2.4 : 0;
+  const crop = cropEvery && (t % cropEvery) < 0.3 ? 0.5 : 0; // wrists dip out of frame briefly
+  const pts = {};
+  for (const [side, x] of [['left', 0.6], ['right', 0.4]]) {
+    pts[`${side}_shoulder`] = [x, 0.3 + dy];
+    pts[`${side}_elbow`] = [x, 0.55 + dy];
+    pts[`${side}_wrist`] = [x + 0.05 * Math.sin(th), 0.55 + dy + 0.25 * Math.cos(th) + crop];
+  }
+  const pose = makePose(pts);
+  for (const side of ['left', 'right']) pose.image[POSE_INDEX[`${side}_elbow`]].visibility = elbowVis;
+  return pose;
+}
+function placementRun(opts, { seconds = 9, repEvery = 0 } = {}) {
+  const mon = createPlacementMonitor(getSignalConfig('bicep_curl'));
+  let first = null;
+  for (let i = 0; i < seconds * 30; i++) {
+    const t = i / 30;
+    const counted = repEvery > 0 && i > 0 && i % Math.round(repEvery * 30) === 0;
+    const w = mon.update(t * 1000, curlPose(t, opts), { counted });
+    if (w && !first) first = { t, message: w.message };
+  }
+  return { first, mon };
+}
+const placeCheck = (name, got, want) => {
+  const ok = want ? !!got && got.message.includes(want) : !got;
+  results.push(ok);
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}: ${got ? `"${got.message}" at ${got.t.toFixed(1)}s` : 'no warning'}`);
+};
+placeCheck('camera too close (elbows, hands out of frame)', placementRun({ dy: 0.45 }).first, 'Step back');
+placeCheck('elbows hidden (forearm toward camera)', placementRun({ elbowVis: 0.4 }).first, 'see your elbow');
+placeCheck('clear view, reps not counting', placementRun({}).first, null);
+placeCheck('hands cropped briefly at each bottom', placementRun({ cropEvery: 2.5 }).first, null);
+placeCheck('camera too close but reps counting', placementRun({ dy: 0.45 }, { repEvery: 2.5 }).first, null);
+placeCheck('camera too close, standing still', placementRun({ dy: 0.45, move: false }).first, null);
+{
+  const { mon } = placementRun({ elbowVis: 0.4 }, { seconds: 5 });
+  const why = mon.explainReject({ lane: 'left', start: 2500, end: 4800 });
+  const ok = !!why && why.includes('elbow');
+  results.push(ok);
+  console.log(`${ok ? 'PASS' : 'FAIL'}  rejected rep with the elbow hidden: ${why}`);
+  const clear = placementRun({}, { seconds: 5 }).mon.explainReject({ lane: 'left', start: 2500, end: 4800 });
+  results.push(clear === null);
+  console.log(`${clear === null ? 'PASS' : 'FAIL'}  rejected rep in a clear view: ${clear ?? 'not blamed on the camera'}`);
+}
+
+const passed = results.filter(Boolean).length;
+console.log(`\n${passed}/${results.length} passed`);
+process.exit(passed === results.length ? 0 : 1);
