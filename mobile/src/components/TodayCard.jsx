@@ -64,7 +64,7 @@ export default function TodayCard({ plan, onNavigateWorkout }) {
             return (
               <View key={ex.exerciseId} style={styles.exRow}>
                 <Text style={[styles.exName, isDone && styles.strikethrough]}>{ex.name}</Text>
-                <Text style={styles.exMeta}>{ex.sets}×{ex.reps}</Text>
+                <Text style={styles.exMeta}>{ex.kind === 'cardio' ? ex.reps : `${ex.sets}×${ex.reps}`}</Text>
                 {ex.hasPose ? (
                   <TouchableOpacity onPress={() => onNavigateWorkout && onNavigateWorkout(ex.exerciseId)} style={styles.camBtn}>
                     <Camera size={16} color="#00E5FF" />

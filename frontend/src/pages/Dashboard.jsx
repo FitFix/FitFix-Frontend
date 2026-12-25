@@ -204,7 +204,7 @@ export default function Dashboard() {
         </div>
       )}
 
-      {todayPlan && (
+      {todayPlan && (todayPlan.workoutPlan?.length > 0 || todayPlan.dietPlan?.length > 0) && (
         <motion.div variants={itemVariants} className="mb-8 relative z-10">
           <TodayCard plan={todayPlan} />
         </motion.div>

@@ -9,7 +9,8 @@
     "build:render": "python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && npm install",
     "dev": "nodemon server.js",
     "test": "node --test --test-timeout=60000 test/membership.test.js",
-    "check": "node --check app.js && node --check routes/billingRoutes.js && node --check server.js && node --check routes/authRoutes.js && node --check routes/adminRoutes.js && node --check routes/aiRoutes.js && node --check routes/workoutRoutes.js"
+    "check": "node --check app.js && node --check routes/billingRoutes.js && node --check server.js && node --check routes/authRoutes.js && node --check routes/adminRoutes.js && node --check routes/aiRoutes.js && node --check routes/workoutRoutes.js && node --check routes/planRoutes.js && node --check services/planEngine.js",
+    "test:plan": "node scripts/test-plan-engine.js"
   },
   "keywords": [],
   "author": "",
