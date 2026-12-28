@@ -32,6 +32,10 @@ const MAX_RATE = 12;               // ... when also faster than this (progress/s
 const JUMP_CONFIRM_MS = 100;       // a jump must persist this long (and 2+ frames) to be real
 export const GAP_RESET_MS = 2000;  // a longer tracking gap abandons the rep in progress
 const HELD_MS = 80;                // window for the held (glitch-proof) top / bottom
+// Wrong body position (detect = false): the rep in progress is frozen (it
+// can't progress or finish) and only abandoned once this lasts longer, so a
+// posture misread mid-rep (a pose glitch at the bottom of a dip) costs nothing.
+export const POSTURE_GRACE_MS = 1500;
 
 const median3 = (a, b, c) => Math.max(Math.min(a, b), Math.min(Math.max(a, b), c));
 
@@ -50,6 +54,7 @@ export class RepLane {
     this.pendingJump = 0;
     this.pendingSince = null;
     this.lastMeasuredAt = null;
+    this.offSince = null;    // wrong body position since (detect = false)
     this.resetCycle();
   }
 
@@ -122,9 +127,11 @@ export class RepLane {
     this.valueAt = now;
 
     if (!detect) {
-      this.resetCycle();
+      if (this.offSince == null) this.offSince = now;
+      if (now - this.offSince > POSTURE_GRACE_MS) this.resetCycle();
       return null;
     }
+    this.offSince = null;
     return this.step(now, y, quality);
   }
 

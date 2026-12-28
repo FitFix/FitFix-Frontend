@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import exerciseRules from '../engine/ExerciseLogic';
 import { createWorkoutTracker } from '../engine/workoutTracker';
-import { getSignalConfig, measureSignals } from '../engine/exerciseSignals';
+import { getSignalConfig, measureSignals, createSignalState, sidedName } from '../engine/exerciseSignals';
 import { createFormCoach } from '../engine/formCoach';
 import { createPlacementMonitor } from '../engine/placement';
 import { createPoseTracker, createHandTracker } from '../vision/poseTracker';
@@ -32,9 +32,10 @@ const REJECT_LINES = {
   shallow: 'Not deep enough — use the full range',
   partial: 'Half rep! Go all the way',
   fast: 'Too fast — slow and controlled',
-  unclear: "I couldn't see that arm clearly"
+  unclear: "I couldn't see that rep clearly — keep the moving side toward me"
 };
 const PRAISE = ['Nice!', 'Clean rep!', 'Strong!', 'Smooth!', 'Keep going!', 'Great form!'];
+const clock = (sec) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
 
 function useMediaQuery(query) {
   const [match, setMatch] = useState(() => typeof window !== 'undefined' && window.matchMedia(query).matches);
@@ -50,6 +51,10 @@ function useMediaQuery(query) {
 export default function AIVisionContainer() {
   const { exerciseId } = useParams();
   const navigate = useNavigate();
+  // From a plan: the library exercise this tracker is used for (e.g. "Hammer
+  // Curl" on the bicep-curl tracker), shown as the title and saved with it.
+  const [searchParams] = useSearchParams();
+  const planName = (searchParams.get('name') || '').slice(0, 80).trim();
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
@@ -60,6 +65,8 @@ export default function AIVisionContainer() {
   const [exercise] = useState(exerciseRules[exerciseId]);
   const isHold = !!exercise && exercise.type === 'hold';
   const isHands = !!exercise && exercise.type === 'detect';
+  const isTimed = !!exercise && !!exercise.timed;
+  const title = planName || exercise?.name || '';
 
   const signalConfig = getSignalConfig(exerciseId);
   const trackerRef = useRef(null);
@@ -69,6 +76,10 @@ export default function AIVisionContainer() {
   // Warns when the camera can't see the joints the counter needs.
   const placementRef = useRef(null);
   if (placementRef.current === null) placementRef.current = createPlacementMonitor(signalConfig);
+  // Per-session memory of the signal (resting heights for step-ups and calf
+  // raises, posture smoothing).
+  const signalStateRef = useRef(null);
+  if (signalStateRef.current === null) signalStateRef.current = createSignalState();
   const visionRef = useRef(null); // on-device landmarker
   const showSkeletonRef = useRef(true);
   // Live data for the coach and the graphs (mutated by the tracking loop, read by rAF).
@@ -90,6 +101,7 @@ export default function AIVisionContainer() {
   // 'user' = front (selfie) camera, 'environment' = rear camera (sharper; for a propped-up phone)
   const [facing, setFacing] = useState('user');
   const [holdSeconds, setHoldSeconds] = useState(0);
+  const [activeSeconds, setActiveSeconds] = useState(0);
   // 'loading' → model downloading; 'ready' → on-device tracking; 'cloud' → server fallback
   const [engineStatus, setEngineStatus] = useState('loading');
   const [engineInfo, setEngineInfo] = useState(null);
@@ -222,6 +234,8 @@ export default function AIVisionContainer() {
     formCoach.reset(); // a rep in progress before a pause is not this one
     const placement = placementRef.current;
     placement.reset();
+    // The camera (re)started: the person may stand somewhere else now.
+    signalStateRef.current = createSignalState();
     const metrics = metricsStore;
     const useFrameCallback = typeof video.requestVideoFrameCallback === 'function';
     let stopped = false;
@@ -260,6 +274,7 @@ export default function AIVisionContainer() {
       setCurrentAngle(angle);
       if (!sameStatus(feedback, lastStatus)) { lastStatus = feedback; setFormStatus(feedback); }
       setHoldSeconds(workout.holdSeconds);
+      setActiveSeconds(workout.activeSeconds);
       const info = visionRef.current ? visionRef.current.info : null;
       setPerf({ fps, inferenceMs: info ? Math.round(info.avgInferenceMs) : 0 });
     };
@@ -300,7 +315,7 @@ export default function AIVisionContainer() {
         world: out.worldLandmarks,
         aspect: video.videoWidth / video.videoHeight
       };
-      const sig = measureSignals(signalConfig, pose);
+      const sig = measureSignals(signalConfig, pose, { state: signalStateRef.current, now });
       const measured = Object.values(sig.lanes).some((l) => l.measured) && sig.displayAngle != null;
       const angle = measured ? Math.round(sig.displayAngle) : 0;
       let feedback = null;
@@ -309,10 +324,14 @@ export default function AIVisionContainer() {
           ? { message: `Can't see your ${sig.missing} — step back`, color: 'yellow' }
           : { message: 'Align joints with camera', color: 'yellow' };
       } else if (sig.posture === false) {
-        feedback = { message: exerciseId === 'plank' ? 'Get into a plank — body level' : 'Get into position — body level', color: 'yellow' };
+        feedback = {
+          message: signalConfig.postureHint || (exerciseId === 'plank' ? 'Get into a plank — body level' : 'Get into position — body level'),
+          color: 'yellow'
+        };
       } else if (isHold) {
         // A hold's form decides whether the time counts, so it comes first.
-        feedback = formCoach.update({ pose, progress: null, now });
+        const held = Object.values(sig.lanes).filter((l) => l.measured).map((l) => l.progress);
+        feedback = formCoach.update({ pose, progress: held.length ? Math.max(...held) : null, now });
       }
 
       const res = workout.update({
@@ -363,7 +382,7 @@ export default function AIVisionContainer() {
         say(feedback.message, warn ? 'warn' : 'idle', now);
       }
 
-      if (ctx) drawPose(ctx, out.landmarks, signalConfig.cues[0].joints.map((j) => `${sig.side}_${j}`));
+      if (ctx) drawPose(ctx, out.landmarks, signalConfig.cues[0].joints.map((j) => sidedName(sig.side, j)));
       pushUi(now, angle, feedback);
     };
 
@@ -441,6 +460,9 @@ export default function AIVisionContainer() {
 
   useEffect(() => {
     if (!exercise || !isCameraActive || engineStatus !== 'cloud') return undefined;
+    // The server measures one joint angle; band spreads, twists and foot
+    // movements need the on-device model (the status line says so).
+    if (exercise.cloud === false) return undefined;
     let active = true;
     const workout = trackerRef.current;
 
@@ -529,7 +551,7 @@ export default function AIVisionContainer() {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify({ exerciseId, reps: savedReps, maxDepthAngle, avgSpeed })
+        body: JSON.stringify({ exerciseId, exerciseName: planName || undefined, reps: savedReps, maxDepthAngle, avgSpeed })
       });
 
       if (!res.ok) console.error('Failed to save workout session');
@@ -544,7 +566,9 @@ export default function AIVisionContainer() {
 
   const shownStatus = isCameraActive && engineStatus === 'loading'
     ? { message: 'Loading AI model…', color: '#00E5FF' }
-    : formStatus;
+    : isCameraActive && engineStatus === 'cloud' && exercise.cloud === false
+      ? { message: 'This exercise needs on-device tracking — try Chrome or Edge', color: 'yellow' }
+      : formStatus;
 
   // Mirror only the front camera (selfie view); the rear camera shows the scene as-is.
   const mirror = facing === 'user' ? 'scaleX(-1)' : 'none';
@@ -605,7 +629,7 @@ export default function AIVisionContainer() {
         >
           <X size={24} />
         </button>
-        <h2 className="text-lg sm:text-xl font-bold tracking-wider truncate px-2">{exercise.name}</h2>
+        <h2 className="text-lg sm:text-xl font-bold tracking-wider truncate px-2">{title}</h2>
 
         <div className="flex gap-1.5 sm:gap-2">
           {isCameraActive && (
@@ -703,10 +727,17 @@ export default function AIVisionContainer() {
                   <p key={reps} className={`text-3xl font-black text-white tabular-nums ${reps > 0 ? 'rep-pop' : ''}`}>{reps}</p>
                 </div>
               ) : null}
-              <div className="flex-1 text-center p-2 bg-gray-900/50 rounded-xl border border-gray-800">
-                <p className="text-gray-400 text-xs font-semibold mb-0.5">{isHands ? 'HANDS' : 'ANGLE'}</p>
-                <p className="text-3xl font-black text-accent tabular-nums">{currentAngle}{isHands ? '' : '°'}</p>
-              </div>
+              {isTimed ? (
+                <div className="flex-1 text-center p-2 bg-gray-900/50 rounded-xl border border-gray-800" title="Time spent moving (short pauses included)">
+                  <p className="text-gray-400 text-xs font-semibold mb-0.5">ACTIVE</p>
+                  <p className="text-3xl font-black text-accent tabular-nums">{clock(activeSeconds)}</p>
+                </div>
+              ) : (
+                <div className="flex-1 text-center p-2 bg-gray-900/50 rounded-xl border border-gray-800">
+                  <p className="text-gray-400 text-xs font-semibold mb-0.5">{isHands ? 'HANDS' : 'ANGLE'}</p>
+                  <p className="text-3xl font-black text-accent tabular-nums">{currentAngle}{isHands ? '' : '°'}</p>
+                </div>
+              )}
             </div>
 
             <div className="p-2 sm:p-2.5 rounded-xl text-center font-bold text-sm border shadow-inner" style={{ backgroundColor: `${shownStatus.color}15`, color: shownStatus.color, borderColor: `${shownStatus.color}40` }}>

@@ -19,7 +19,7 @@ const { buildWorkoutPlan } = require('./plan/training');
 const { buildDietPlan } = require('./plan/diet');
 
 // Bump when the generated plan's shape/values change, so stored plans auto-heal.
-const ENGINE_VERSION = 3;
+const ENGINE_VERSION = 4; // 4: camera trackers for (almost) every exercise
 
 const exerciseByDay = (training) => (training
   ? training.days.map((d) => Math.round((d.dayBurn || 0) * (d.optional ? 0.5 : 1)))

@@ -23,13 +23,15 @@
 //   - per-side exercises: a cycle on the other arm that overlaps a rep already
 //     counted is the SAME rep (both arms together) and is not counted again;
 //     alternating arms don't overlap, so each is counted
-//   - posture (push-up, plank): body roughly level
+//   - posture: the body position the exercise is done in (level for
+//     push-ups, bent over for rows, lying for bridges ...), so other
+//     movements can't count
 //
 // update() also accepts a single legacy angle (cloud fallback), mapped to
 // progress with the exercise's primary cue.
 
 import { RepLane } from './repLane.js';
-import { getSignalConfig, cueProgress } from './exerciseSignals.js';
+import { getSignalConfig, cueProgress, legacyCue } from './exerciseSignals.js';
 
 const READY_STILL_MS = 500;      // visible and still this long before counting starts ...
 const READY_SEEN_MS = 1500;      // ... or visible (moving) this long
@@ -37,8 +39,9 @@ const STILL_SPEED = 0.8;         // progress/s below which the person counts as 
 const LOST_MS = 2000;            // nobody measured this long -> need to get ready again
 const REFRACTORY_MS = 300;
 const MERGE_OVERLAP = 0.4;       // fraction of the shorter rep's duration
-const REL_AMP = 0.5;             // range vs. median of recent reps
+const REL_AMP = 0.5;             // range vs. median of recent reps (config.relAmp overrides)
 const MIN_LANE_QUALITY = 0.45;   // per-side lanes: the arm must be clearly seen
+const ACTIVE_GAP_MS = 1500;      // timed drills: pauses shorter than this still count as active
 
 const median = (arr) => {
   if (!arr.length) return 0;
@@ -51,6 +54,12 @@ export function createWorkoutTracker(rule, exerciseId) {
   const isHold = rule?.type === 'hold';
   const config = getSignalConfig(exerciseId) || null;
   const depthAtMax = rule?.depthAt === 'max';
+  // Per-exercise overrides: alternating limbs that never move together
+  // (mountain climbers) are never merged; fast drills get a shorter gap.
+  const mergeOverlap = config?.merge === false ? Infinity : (config?.mergeOverlap ?? MERGE_OVERLAP);
+  const refractoryMs = config?.refractoryMs ?? REFRACTORY_MS;
+  // Cloud fallback: one joint angle, mapped with this cue (none: can't count).
+  const angleCue = rule?.cloud === false ? null : legacyCue(config);
 
   const lanes = new Map();
   const laneOf = (key) => {
@@ -72,27 +81,29 @@ export function createWorkoutTracker(rule, exerciseId) {
   let lastReject = null;           // { reason, at, amp, lane, start, end }
   let lastCounted = null;
   let progress = null;             // current clean progress (deepest lane)
+  let activeMs = 0;                // timed drills: time spent doing reps
+  let activeUntil = null;
 
   const validate = (cycle, laneKey, now) => {
     if (!config) return 'nocfg';
     const dur = cycle.end - cycle.start;
     // Same rep seen on the other arm?
     if (config.mode === 'perSide') {
-      for (let i = repLog.length - 1; i >= 0 && i >= repLog.length - 3; i -= 1) {
+      for (let i = repLog.length - 1; i >= 0 && i >= repLog.length - 3 && mergeOverlap !== Infinity; i -= 1) {
         const r = repLog[i];
         if (r.lane === laneKey) continue;
         const overlap = Math.min(r.end, cycle.end) - Math.max(r.start, cycle.start);
         const shorter = Math.max(1, Math.min(r.end - r.start, dur));
-        if (overlap > MERGE_OVERLAP * shorter) return 'duplicate';
+        if (overlap > mergeOverlap * shorter) return 'duplicate';
       }
       if (cycle.quality < MIN_LANE_QUALITY) return 'unclear';
     }
     if (cycle.amp < config.minAmp) return 'shallow';
     if (cycle.valley < (config.minDepth ?? config.minAmp)) return 'shallow';
     const recent = repLog.slice(-5).map((r) => r.amp);
-    if (recent.length >= 2 && cycle.amp < REL_AMP * median(recent)) return 'partial';
+    if (recent.length >= 2 && cycle.amp < (config.relAmp ?? REL_AMP) * median(recent)) return 'partial';
     if (dur < (config.minRepMs || 400)) return 'fast';
-    if (now - lastCountAt < REFRACTORY_MS) return 'fast';
+    if (now - lastCountAt < refractoryMs) return 'fast';
     return null;
   };
 
@@ -111,8 +122,8 @@ export function createWorkoutTracker(rule, exerciseId) {
     update({ now, lanes: laneInput, angle, measured = true, goodForm = false, posture = null }) {
       let input = laneInput;
       if (!input) {
-        const ok = measured && angle > 0 && config;
-        input = { main: { progress: ok ? cueProgress(config.cues[0], angle) : 0, measured: !!ok, quality: 1 } };
+        const ok = measured && angle > 0 && angleCue;
+        input = { main: { progress: ok ? cueProgress(angleCue, angle) : 0, measured: !!ok, quality: 1 } };
       }
 
       const anyMeasured = Object.values(input).some((l) => l.measured);
@@ -155,7 +166,8 @@ export function createWorkoutTracker(rule, exerciseId) {
         const lane = laneOf(key);
         // Cycles are followed during setup too (so a rep that is under way when
         // the tracker becomes ready is counted), but only counted once ready.
-        // Wrong body position (e.g. standing during push-ups): never a cycle.
+        // Wrong body position (e.g. standing during push-ups): never a cycle
+        // (a brief lapse freezes the rep in progress, see repLane.js).
         const cycle = lane.push(now, l.progress, l.measured, l.quality, posture !== false);
         if (lane.value != null && l.measured) deepest = deepest == null ? lane.value : Math.max(deepest, lane.value);
         if (!cycle || !detect) continue;
@@ -171,6 +183,11 @@ export function createWorkoutTracker(rule, exerciseId) {
         }
         reps += 1;
         lastCountAt = now;
+        // Active time: this rep, plus the pause before it when it was short
+        // (alternating legs overlap: only the new part is added).
+        if (activeUntil == null || cycle.start - activeUntil >= ACTIVE_GAP_MS) activeMs += cycle.end - cycle.start;
+        else activeMs += Math.max(0, cycle.end - activeUntil);
+        activeUntil = activeUntil == null ? cycle.end : Math.max(activeUntil, cycle.end);
         const rep = {
           n: reps,
           lane: key,
@@ -218,6 +235,8 @@ export function createWorkoutTracker(rule, exerciseId) {
 
     get reps() { return reps; },
     get holdSeconds() { return holdSeconds; },
+    /** Timed drills (mountain climbers, cat-cow ...): seconds spent doing reps. */
+    get activeSeconds() { return activeMs / 1000; },
     get status() { return status; },
     get progress() { return progress; },
     get repLog() { return repLog; },

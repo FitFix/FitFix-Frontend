@@ -11,6 +11,9 @@ import { solvePose, COACH_STEPS, hasCoachPose, FLOOR_Y } from './coachRig';
 const BONE_COLOR = '#EAF6F8';
 const EYE = { idle: '#00E5FF', cheer: '#22E58A', warn: '#FFB020' };
 const DEMO_REP_S = 2.6;
+const KIT_FILL = '#1A2130';
+const KIT_LINE = '#5B6472';
+const BAND_JOINT = { hands: 'wrist', knees: 'knee', ankles: 'ankle' };
 
 const LIMB_BONES = [
   ['shoulder', 'elbow'], ['elbow', 'wrist'],
@@ -39,6 +42,24 @@ const setDot = (el, p) => {
   el.setAttribute('cx', p.x.toFixed(1));
   el.setAttribute('cy', p.y.toFixed(1));
 };
+const f1 = (p) => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+// point on the (possibly bowed) spine: quadratic from pelvis to neck
+const spineAt = (a, c, b, f) => ({
+  x: (1 - f) * (1 - f) * a.x + 2 * (1 - f) * f * c.x + f * f * b.x,
+  y: (1 - f) * (1 - f) * a.y + 2 * (1 - f) * f * c.y + f * f * b.y
+});
+
+/** Static equipment behind Bones (benches, boxes, walls, bars, mats). */
+function Scenery({ items }) {
+  return items.map((it, i) => {
+    const [kind, ...v] = it;
+    if (kind === 'rect') return <rect key={i} x={v[0]} y={v[1]} width={v[2]} height={v[3]} rx={1.5} fill={KIT_FILL} stroke={KIT_LINE} strokeWidth={1.2} />;
+    if (kind === 'mat') return <rect key={i} x={v[0]} y={v[1]} width={v[2]} height={v[3]} rx={6} fill="#00E5FF" fillOpacity={0.06} stroke="#00E5FF" strokeOpacity={0.25} strokeWidth={1} />;
+    if (kind === 'line') return <line key={i} x1={v[0]} y1={v[1]} x2={v[2]} y2={v[3]} stroke={KIT_LINE} strokeWidth={v[4] || 3} strokeLinecap="round" />;
+    if (kind === 'dot') return <circle key={i} cx={v[0]} cy={v[1]} r={v[2]} fill={KIT_LINE} />;
+    return null;
+  });
+}
 
 export default function SkeletonCoach({ exerciseId, mode = 'demo', progressRef, speech, className = '' }) {
   // SVG elements the animation loop writes to (a plain object, filled by callback refs).
@@ -61,6 +82,7 @@ export default function SkeletonCoach({ exerciseId, mode = 'demo', progressRef, 
   useEffect(() => {
     if (!hasCoachPose(exerciseId)) return undefined;
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const kit = solvePose(exerciseId, 0);
     let raf = 0;
     let lastStep = -1;
     let t0 = null;
@@ -78,7 +100,9 @@ export default function SkeletonCoach({ exerciseId, mode = 'demo', progressRef, 
         const live = progressRef?.current;
         target = live == null ? shown.current : Math.max(-0.05, Math.min(1.1, live));
       }
-      if (exerciseId === 'plank') target = 0.5 + 0.5 * Math.sin(sec * 1.6); // breathing
+      // Holds breathe in the good position (a carry walks) rather than mirror
+      // the live hold progress, whose good end differs per exercise.
+      if (kit.hold) target = reduced ? 0.5 : 0.5 + 0.5 * Math.sin(sec * (kit.walk ? 5.5 : 1.6));
       shown.current += (target - shown.current) * (modeRef.current === 'demo' ? 1 : 0.45);
 
       const pose = solvePose(exerciseId, shown.current);
@@ -100,7 +124,22 @@ export default function SkeletonCoach({ exerciseId, mode = 'demo', progressRef, 
           const ang = (Math.atan2(fdy, fdx) * 180) / Math.PI;
           el[`${side}-prop`]?.setAttribute('transform', `translate(${w.x.toFixed(1)} ${w.y.toFixed(1)}) rotate(${ang.toFixed(1)})`);
         }
-        setLine(el.spine, pose.pelvis, pose.neck);
+        const ctrl = pose.spineCtrl || { x: (pose.pelvis.x + pose.neck.x) / 2, y: (pose.pelvis.y + pose.neck.y) / 2 };
+        el.spine?.setAttribute('d', `M${f1(pose.pelvis)} Q${f1(ctrl)} ${f1(pose.neck)}`);
+        // cables to the hands, a band between two limbs, a leg-press plate
+        pose.anchors?.forEach((a, i) => {
+          const side = i ? 'far' : 'near';
+          if (a) setLine(el[`${side}-cable`], { x: a[0], y: a[1] }, pose[side].wrist);
+        });
+        if (pose.band) setLine(el.band, pose.near[BAND_JOINT[pose.band]], pose.far[BAND_JOINT[pose.band]]);
+        if (pose.footPlate) {
+          const { hip, toe } = pose.near;
+          const dx = toe.x - hip.x;
+          const dy = toe.y - hip.y;
+          const n = Math.hypot(dx, dy) || 1;
+          const off = { x: (-dy / n) * 15, y: (dx / n) * 15 };
+          setLine(el.plate, { x: toe.x + off.x, y: toe.y + off.y }, { x: toe.x - off.x, y: toe.y - off.y });
+        }
         // ribs: three short bones off the upper spine
         const sx = pose.neck.x - pose.pelvis.x;
         const sy = pose.neck.y - pose.pelvis.y;
@@ -108,7 +147,7 @@ export default function SkeletonCoach({ exerciseId, mode = 'demo', progressRef, 
         const ux = sx / len;
         const uy = sy / len;
         [0.55, 0.7, 0.85].forEach((f, i) => {
-          const c = { x: pose.pelvis.x + sx * f, y: pose.pelvis.y + sy * f };
+          const c = spineAt(pose.pelvis, ctrl, pose.neck, f);
           const half = pose.view === 'front' ? 11 - i : 0;
           // perpendicular (forward) direction for side view
           const px = uy;
@@ -138,8 +177,9 @@ export default function SkeletonCoach({ exerciseId, mode = 'demo', progressRef, 
   }, [exerciseId, progressRef, steps.length, els]);
 
   if (!hasCoachPose(exerciseId)) return null;
-  const view = solvePose(exerciseId, 0)?.view || 'side';
-  const prop = solvePose(exerciseId, 0)?.prop;
+  const kit = solvePose(exerciseId, 0);
+  const { view, prop } = kit;
+  const faceOn = kit.face === 'front';
 
   const text = mode === 'demo'
     ? (speech?.text ? speech.text : steps[step])
@@ -169,6 +209,46 @@ export default function SkeletonCoach({ exerciseId, mode = 'demo', progressRef, 
           <circle r={2} fill="#9AA4B2" stroke="none" />
         </g>
       )}
+      {prop === 'handle' && (
+        <g ref={r(`${side}-prop`)}>
+          <circle r={3.2} fill="#9AA4B2" stroke="none" />
+        </g>
+      )}
+      {prop === 'wheel' && side === 'near' && (
+        <g ref={r(`${side}-prop`)}>
+          <circle r={6} fill="#2A2F3A" stroke="#5B6472" strokeWidth={2} />
+          <circle r={1.8} fill="#9AA4B2" stroke="none" />
+        </g>
+      )}
+    </g>
+  );
+
+  const head = (
+    <g ref={r('head')}>
+      <circle r={12.5} fill={BONE_COLOR} stroke="none" />
+      {faceOn ? (
+        <>
+          <ellipse cx={-4.6} cy={-0.5} rx={3.6} ry={4.2} fill="#0B0F17" stroke="none" />
+          <ellipse cx={4.6} cy={-0.5} rx={3.6} ry={4.2} fill="#0B0F17" stroke="none" />
+          <g transform="translate(-4.6 -0.5)"><circle ref={r('eyeL')} r={1.9} stroke="none" /></g>
+          <g transform="translate(4.6 -0.5)"><circle ref={r('eyeR')} r={1.9} stroke="none" /></g>
+          <path d="M0 4.2 l-1.4 2.2 h2.8 z" fill="#0B0F17" stroke="none" />
+        </>
+      ) : (
+        <>
+          <ellipse cx={5.2} cy={-1} rx={3.6} ry={4.2} fill="#0B0F17" stroke="none" />
+          <g transform="translate(5.6 -1)"><circle ref={r('eyeL')} r={1.9} stroke="none" /></g>
+          <circle ref={r('eyeR')} r={0} stroke="none" />
+          <path d="M10.5 4 l1.5 2.4 h-2.6 z" fill="#0B0F17" stroke="none" />
+        </>
+      )}
+      <g ref={r('jaw')}>
+        <rect x={faceOn ? -6.5 : -2} y={8.5} width={faceOn ? 13 : 12} height={6} rx={2.4} fill={BONE_COLOR} stroke="none" />
+        <path
+          d={faceOn ? 'M-4 10.5 v2.5 M-1.3 10.5 v2.5 M1.3 10.5 v2.5 M4 10.5 v2.5' : 'M2 10.5 v2.5 M5 10.5 v2.5 M8 10.5 v2.5'}
+          stroke="#0B0F17" strokeWidth={0.9}
+        />
+      </g>
     </g>
   );
 
@@ -197,50 +277,34 @@ export default function SkeletonCoach({ exerciseId, mode = 'demo', progressRef, 
               <stop offset="100%" stopColor="#00E5FF" stopOpacity="0" />
             </radialGradient>
           </defs>
-          {prop === 'bar' ? (
-            <line x1={30} y1={16} x2={140} y2={16} stroke="#5B6472" strokeWidth={4} strokeLinecap="round" />
-          ) : (
+          {kit.scenery && <Scenery items={kit.scenery} />}
+          {prop === 'bar' && <line x1={30} y1={16} x2={140} y2={16} stroke="#5B6472" strokeWidth={4} strokeLinecap="round" />}
+          {kit.floor && (
             <>
               <ellipse cx={80} cy={FLOOR_Y + 2} rx={70} ry={6} fill="url(#bones-floor)" />
               <line x1={4} y1={FLOOR_Y + 1.5} x2={156} y2={FLOOR_Y + 1.5} stroke="#00E5FF" strokeOpacity={0.35} strokeWidth={1} />
             </>
           )}
+          {kit.anchors?.map((a, i) => a && (
+            <g key={i}>
+              <line ref={r(`${i ? 'far' : 'near'}-cable`)} stroke="#9AA4B2" strokeOpacity={0.75} strokeWidth={1.1} />
+              <circle cx={a[0]} cy={a[1]} r={3} fill={KIT_LINE} />
+            </g>
+          ))}
           <g ref={r('root')} stroke={BONE_COLOR} strokeWidth={4.2} strokeLinecap="round" fill="none" filter="url(#bones-glow)">
             {limbEls('far')}
-            <line ref={r('spine')} strokeWidth={3.6} strokeDasharray="3.2 1.6" />
+            <path ref={r('spine')} strokeWidth={3.6} strokeDasharray="3.2 1.6" />
             <g strokeWidth={2}>
               <line ref={r('rib0')} />
               <line ref={r('rib1')} />
               <line ref={r('rib2')} />
             </g>
             <circle ref={r('pelvis')} r={4.2} fill={BONE_COLOR} stroke="none" />
+            {kit.footPlate && <line ref={r('plate')} stroke="#9AA4B2" strokeWidth={4} />}
+            {kit.headBehind && head}
             {limbEls('near')}
-            <g ref={r('head')}>
-              <circle r={12.5} fill={BONE_COLOR} stroke="none" />
-              {view === 'front' ? (
-                <>
-                  <ellipse cx={-4.6} cy={-0.5} rx={3.6} ry={4.2} fill="#0B0F17" stroke="none" />
-                  <ellipse cx={4.6} cy={-0.5} rx={3.6} ry={4.2} fill="#0B0F17" stroke="none" />
-                  <g transform="translate(-4.6 -0.5)"><circle ref={r('eyeL')} r={1.9} stroke="none" /></g>
-                  <g transform="translate(4.6 -0.5)"><circle ref={r('eyeR')} r={1.9} stroke="none" /></g>
-                  <path d="M0 4.2 l-1.4 2.2 h2.8 z" fill="#0B0F17" stroke="none" />
-                </>
-              ) : (
-                <>
-                  <ellipse cx={5.2} cy={-1} rx={3.6} ry={4.2} fill="#0B0F17" stroke="none" />
-                  <g transform="translate(5.6 -1)"><circle ref={r('eyeL')} r={1.9} stroke="none" /></g>
-                  <circle ref={r('eyeR')} r={0} stroke="none" />
-                  <path d="M10.5 4 l1.5 2.4 h-2.6 z" fill="#0B0F17" stroke="none" />
-                </>
-              )}
-              <g ref={r('jaw')}>
-                <rect x={view === 'front' ? -6.5 : -2} y={8.5} width={view === 'front' ? 13 : 12} height={6} rx={2.4} fill={BONE_COLOR} stroke="none" />
-                <path
-                  d={view === 'front' ? 'M-4 10.5 v2.5 M-1.3 10.5 v2.5 M1.3 10.5 v2.5 M4 10.5 v2.5' : 'M2 10.5 v2.5 M5 10.5 v2.5 M8 10.5 v2.5'}
-                  stroke="#0B0F17" strokeWidth={0.9}
-                />
-              </g>
-            </g>
+            {kit.band && <line ref={r('band')} stroke="#FFB020" strokeWidth={2} />}
+            {!kit.headBehind && head}
           </g>
         </svg>
         <p className="px-2.5 pb-2 -mt-1 text-[9px] sm:text-[10px] font-black tracking-[0.14em] sm:tracking-[0.18em] text-accent/80 whitespace-nowrap truncate">

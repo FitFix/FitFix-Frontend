@@ -1,10 +1,10 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Dumbbell, Camera, ChevronDown, Timer, Flame, Footprints, CheckCircle2, AlertCircle, TrendingUp, Info } from 'lucide-react';
-import { fmtRest, prescription, todayName, cap } from './planUi';
+import { fmtRest, prescription, todayName, cap, trackUrl } from './planUi';
+import exerciseRules from '../../engine/ExerciseLogic';
 
 const MUSCLE_LABEL = { chest: 'Chest', back: 'Back', shoulders: 'Shoulders', biceps: 'Biceps', triceps: 'Triceps', quads: 'Quads', hamstrings: 'Hamstrings', glutes: 'Glutes', calves: 'Calves', core: 'Core' };
-const CAM_LABEL = { squat: 'squat', pushup: 'push-up', lunge: 'lunge', plank: 'plank', situp: 'sit-up', bicep_curl: 'bicep curl', shoulder_press: 'shoulder press', deadlift: 'deadlift', pullup: 'pull-up', lateral_raise: 'lateral raise' };
 const KIND_CHIP = {
   strength: 'bg-accent/15 text-accent',
   cardio: 'bg-[#338ced]/20 text-[#9cc5f7]',
@@ -82,11 +82,13 @@ function VolumeMeters({ sets, target, light }) {
 }
 
 function CameraLink({ ex, navigate }) {
-  if (!ex.cameraId) return null;
+  const rule = ex.cameraId ? exerciseRules[ex.cameraId] : null;
+  if (!rule) return null;
   const same = ex.cameraId === ex.exerciseId;
+  const what = rule.type === 'hold' ? 'hold timing' : 'live rep counting';
   return (
-    <button type="button" onClick={() => navigate(`/workout/${ex.cameraId}`)}
-      title={same ? 'Train with live rep counting and form correction' : `Uses the ${CAM_LABEL[ex.cameraId]} counter`}
+    <button type="button" onClick={() => navigate(trackUrl(ex))}
+      title={same ? `Train with ${what} and form correction` : `Uses the ${rule.name.toLowerCase()} tracker (${what} and form correction)`}
       className="shrink-0 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-accent/40 text-accent text-xs font-semibold hover:bg-accent/10 transition-colors">
       <Camera size={14} /> Track
     </button>

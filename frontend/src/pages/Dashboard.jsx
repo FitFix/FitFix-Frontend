@@ -114,7 +114,7 @@ export default function Dashboard() {
 
   const sessionElements = stats.recentSessions && stats.recentSessions.length > 0 ? (
     stats.recentSessions.map((session, index) => {
-      const name = exerciseName(session.exerciseId);
+      const name = session.exerciseName || exerciseName(session.exerciseId);
       const isHold = isHoldExercise(session.exerciseId);
 
       return (

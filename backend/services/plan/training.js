@@ -174,13 +174,19 @@ function eligible(e, a, avail) {
   return true;
 }
 
+// The original ten camera counters. Selection still favours them exactly as
+// before (every library move now has a tracker, so the bonus would otherwise
+// reshuffle plans), and the mobile app only knows these, so only they set
+// `hasPose` (the mobile camera button). The web app tracks every `cameraId`.
+const CORE_CAM = new Set(['bicep_curl', 'squat', 'pushup', 'lunge', 'plank', 'situp', 'shoulder_press', 'deadlift', 'pullup', 'lateral_raise']);
+
 function scoreExercise(e, slot, a, goal, st, dayIdx) {
   const x = a.safety.ctx;
   const n = a.n;
   let s = 0;
   // Live camera form-correction in FitFix — worth more when training alone at home.
-  if (e.cam) s += n.equipment === 'gym' ? 1.5 : 3;
-  if (e.cam && e.cam === e.id) s += 1; // the exact movement the rep counter tracks
+  if (CORE_CAM.has(e.cam)) s += n.equipment === 'gym' ? 1.5 : 3;
+  if (CORE_CAM.has(e.cam) && e.cam === e.id) s += 1; // the exact movement the rep counter tracks
   if (slot.p[0] === e.pattern) s += 1;
   const d = n.level - e.level;
   s += d === 0 ? 2 : d === 1 ? 1 : -2.5; // far too easy for an advanced lifter
@@ -307,7 +313,7 @@ function strengthEntry(e, slot, rx, a, alternatives) {
     exerciseId: e.id, name: e.name, kind: 'strength', pattern: e.pattern, group: pm.p[0] || e.pattern,
     muscles: pm.p, role: slot.role, pri: slot.pri,
     sets: rx.sets, reps: rx.reps, restSec: rx.restSec, rpe: rx.rpe, rir: rx.rir, unit: e.unit,
-    cues: e.cues, note: rx.note, hasPose: e.cam === e.id, cameraId: e.cam || null,
+    cues: e.cues, note: rx.note, hasPose: CORE_CAM.has(e.cam) && e.cam === e.id, cameraId: e.cam || null,
     alternatives, workSec: rx.workSec, minutes: 0, calories: 0
   };
   retime(entry);

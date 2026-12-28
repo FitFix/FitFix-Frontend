@@ -16,13 +16,15 @@ class WorkoutController {
 
   async createSession(req, res) {
     try {
-      const { exerciseId, reps, maxDepthAngle, avgSpeed } = req.body;
+      const { exerciseId, exerciseName, reps, maxDepthAngle, avgSpeed } = req.body;
       const userId = req.user._id;
       if (!exerciseId) {
         return res.status(400).json({ error: 'exerciseId is required' });
       }
 
-      const session = await workoutService.createSession(userId, exerciseId, reps, maxDepthAngle, avgSpeed);
+      // Optional: the plan exercise this tracker was used for (shown in history).
+      const name = typeof exerciseName === 'string' ? exerciseName.trim().slice(0, 80) : '';
+      const session = await workoutService.createSession(userId, exerciseId, reps, maxDepthAngle, avgSpeed, name || undefined);
       res.status(201).json(session);
     } catch (err) {
       res.status(500).json({ error: err.message });

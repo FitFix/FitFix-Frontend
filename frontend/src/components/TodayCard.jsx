@@ -1,6 +1,8 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Camera, Check, Dumbbell, Salad, CalendarDays } from 'lucide-react';
+import exerciseRules from '../engine/ExerciseLogic';
+import { trackUrl } from './plan/planUi';
 
 // Shared "Today's schedule" card — identical and interactive on both the
 // Dashboard and My Plan. Done state lives in localStorage keyed by date, so
@@ -75,8 +77,8 @@ export default function TodayCard({ plan, className = '' }) {
                       <span className="hidden sm:block text-gray-400 text-right tabular-nums text-xs">{shortRx(ex)}</span>
                       <span className={`hidden sm:block text-right tabular-nums text-xs ${isDone ? 'text-accent font-semibold' : 'text-gray-500'}`}>{ex.calories != null ? `${ex.calories}` : '—'}</span>
                       <span className="flex justify-center">
-                        {ex.cameraId ? (
-                          <button onClick={() => navigate(`/workout/${ex.cameraId}`)} title="Train with live rep counting and form correction" aria-label={`Track ${ex.name} with the camera`} className="text-accent hover:scale-110 transition-transform"><Camera size={16} /></button>
+                        {ex.cameraId && exerciseRules[ex.cameraId] ? (
+                          <button onClick={() => navigate(trackUrl(ex))} title="Train with live camera tracking and form correction" aria-label={`Track ${ex.name} with the camera`} className="text-accent hover:scale-110 transition-transform"><Camera size={16} /></button>
                         ) : <span className="text-gray-700">·</span>}
                       </span>
                       <span className="flex justify-center">
