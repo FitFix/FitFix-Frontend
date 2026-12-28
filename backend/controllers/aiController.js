@@ -123,6 +123,17 @@ class AIController {
         });
       }
 
+      // Movements that aren't one joint angle (band spreads, twists, foot
+      // joints) can't be measured here; the on-device tracker does them.
+      if (exercise.cloud === false) {
+        return res.json({
+          success: false,
+          angle: 0,
+          measured: false,
+          feedback: { message: 'This exercise needs on-device tracking — try Chrome or Edge', color: 'yellow' }
+        });
+      }
+
       let keypoints = clientKeypoints;
 
       if (image) {

@@ -3,6 +3,8 @@
 // body seen from many camera positions. Run: npm run test:reps
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
 
 const src = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src');
 const imp = (p) => import(pathToFileURL(path.join(src, p)).href);
@@ -300,6 +302,177 @@ placeCheck('camera too close, standing still', placementRun({ dy: 0.45, move: fa
   const clear = placementRun({}, { seconds: 5 }).mon.explainReject({ lane: 'left', start: 2500, end: 4800 });
   results.push(clear === null);
   console.log(`${clear === null ? 'PASS' : 'FAIL'}  rejected rep in a clear view: ${clear ?? 'not blamed on the camera'}`);
+}
+
+// ---------------------------------------------------------------------------
+// Trunk rotation, mountain-climber knee scissor and the posture lapse (values
+// measured on internet clips; see signalConfigs.js and repLane.js).
+console.log('\n--- twist, climbers, posture lapse ---');
+
+// A body (metres, y up) seen by a camera at z = +3 after turning it by
+// yaw / pitch; vis(name) = landmark visibility. Same model as poseFrames.
+function project(B, yawDeg, pitchDeg, vis = () => 0.92, worldNoise = 0.01) {
+  const [yaw, pitch] = [yawDeg, pitchDeg].map((d) => d * Math.PI / 180);
+  const world = Array(33).fill(null).map(() => ({ x: 0, y: 0, z: 0, visibility: 0.1 }));
+  const image = Array(33).fill(null).map(() => ({ x: 0.5, y: 0.5, z: 0, visibility: 0.1 }));
+  for (const [name, pt] of Object.entries(B)) {
+    const r = rotate(pt, yaw, pitch, 0);
+    const i = POSE_INDEX[name];
+    world[i] = { x: r.x + worldNoise * gauss(), y: -r.y + worldNoise * gauss(), z: -r.z + worldNoise * 2 * gauss() };
+    const depth = 3 - r.z;
+    image[i] = { x: 0.5 + r.x / depth, y: 0.5 - (r.y - 0.5) / depth, z: 0, visibility: vis(name) };
+  }
+  return { image, world, aspect: 16 / 9 };
+}
+const at = (o, ...terms) => terms.reduce((q, [k, d]) => ({ x: q.x + k * d.x, y: q.y + k * d.y, z: q.z + k * d.z }), o);
+
+// Seated Russian twist: trunk leaning back `lean` deg, shoulders (and the
+// hands in front of the chest) turned `turn` deg around the spine.
+function twistBody(turn, lean = 35) {
+  const L = lean * Math.PI / 180, th = turn * Math.PI / 180;
+  const u = { x: 0, y: Math.cos(L), z: -Math.sin(L) };                                     // spine
+  const v = { x: Math.cos(th), y: -Math.sin(th) * Math.sin(L), z: -Math.sin(th) * Math.cos(L) }; // shoulder line
+  const f = { x: Math.sin(th), y: Math.cos(th) * Math.sin(L), z: Math.cos(th) * Math.cos(L) };   // chest forward
+  const hipC = { x: 0, y: 0.1, z: 0 };
+  const shC = at(hipC, [0.5, u]);
+  const P = { nose: at(shC, [0.25, u], [0.08, f]) };
+  for (const [side, sg] of [['left', 1], ['right', -1]]) {
+    P[`${side}_hip`] = { x: 0.12 * sg, y: 0.1, z: 0 };
+    P[`${side}_knee`] = { x: 0.12 * sg, y: 0.35, z: 0.35 };
+    P[`${side}_ankle`] = { x: 0.12 * sg, y: 0.1, z: 0.65 };
+    P[`${side}_shoulder`] = at(shC, [0.2 * sg, v]);
+    P[`${side}_elbow`] = at(shC, [0.17 * sg, v], [-0.2, u], [0.18, f]);
+    P[`${side}_wrist`] = at(shC, [0.05 * sg, v], [-0.15, u], [0.35, f]);
+  }
+  return P;
+}
+const twistCfg = getSignalConfig('russian_twist');
+for (const [lean, yaw, pitch] of [[35, 0, 0], [35, 40, 10], [45, -30, 0], [0, 20, 0]]) {
+  const read = (turn) => measureSignals(twistCfg, project(twistBody(turn, lean), yaw, pitch, () => 0.92, 0)).displayAngle;
+  const [a, b] = [read(25), read(-25)];
+  const ok = Math.abs(a - 25) < 2 && Math.abs(b - 25) < 2;
+  results.push(ok);
+  console.log(`${ok ? 'PASS' : 'FAIL'}  trunk turn 25 deg each way, leaning back ${lean}, camera yaw ${yaw}: reads ${a.toFixed(1)} / ${b.toFixed(1)}`);
+}
+
+// Frames from a body function of time s (seconds into the set; < 0 = lead-in).
+function bodyFrames(cfg, bodyAt, { seconds, yaw = 0, pitch = 0, vis, fps = 30, leadIn = 1.2, tail = 1.5 }) {
+  const frames = [];
+  for (let t = 0; t < (leadIn + seconds + tail) * 1000; t += 1000 / fps) {
+    const s = t / 1000 - leadIn;
+    const sig = measureSignals(cfg, project(bodyAt(s >= 0 && s < seconds ? s : null), yaw, pitch, vis));
+    frames.push({ now: t, lanes: sig.lanes, angle: sig.displayAngle, posture: sig.posture });
+  }
+  return frames;
+}
+// Twists every second (one touch per side per 2 s): every touch is a rep.
+for (const [yaw, pitch] of [[0, 0], [45, 15], [-35, 0]]) {
+  seed = 4242 + yaw;
+  check(`russian twist 16 touches, camera yaw ${yaw} pitch ${pitch}`, run('russian_twist', bodyFrames(twistCfg,
+    (s) => twistBody(s == null ? 0 : 25 * Math.sin(Math.PI * s), 35), { seconds: 16, yaw, pitch })), 16);
+}
+
+// High plank, head toward -x; dL / dR = how far each knee is driven in
+// (0 = leg back, 1 = knee under the chest). upright: standing high knees.
+function climberBody(dL, dR, upright = false) {
+  const P = {};
+  const mix = (a, b, k) => a + (b - a) * k;
+  P.nose = upright ? { x: -0.1, y: 1.6, z: 0 } : { x: -0.8, y: 0.6, z: 0 };
+  for (const [side, sg, d] of [['left', 1, dL], ['right', -1, dR]]) {
+    if (upright) {
+      P[`${side}_shoulder`] = { x: 0, y: 1.4, z: 0.18 * sg };
+      P[`${side}_elbow`] = { x: 0, y: 1.12, z: 0.2 * sg };
+      P[`${side}_wrist`] = { x: -0.1, y: 0.9, z: 0.2 * sg };
+      P[`${side}_hip`] = { x: 0, y: 0.9, z: 0.12 * sg };
+      P[`${side}_knee`] = { x: mix(0, -0.4, d), y: mix(0.45, 0.85, d), z: 0.12 * sg };
+      P[`${side}_ankle`] = { x: mix(0, -0.4, d), y: mix(0, 0.45, d), z: 0.12 * sg };
+    } else {
+      P[`${side}_shoulder`] = { x: -0.55, y: 0.55, z: 0.18 * sg };
+      P[`${side}_elbow`] = { x: -0.55, y: 0.3, z: 0.18 * sg };
+      P[`${side}_wrist`] = { x: -0.55, y: 0.05, z: 0.18 * sg };
+      P[`${side}_hip`] = { x: 0.25, y: 0.45, z: 0.12 * sg };
+      P[`${side}_knee`] = { x: mix(0.7, -0.15, d), y: mix(0.28, 0.25, d), z: 0.12 * sg };
+      P[`${side}_ankle`] = { x: mix(1.15, 0.15, d), y: mix(0.05, 0.1, d), z: 0.12 * sg };
+    }
+  }
+  return P;
+}
+const climbCfg = getSignalConfig('mountain_climber');
+// Alternating drives, 0.6 s each: 20 in 12 s.
+const drives = (upright) => (s) => {
+  if (s == null) return climberBody(0, 0, upright);
+  const w = Math.sin(2 * Math.PI * s / 1.2);
+  return climberBody(Math.max(0, w), Math.max(0, -w), upright);
+};
+const farHidden = (name) => (name.startsWith('right') ? 0.35 : 0.95); // far leg half hidden
+// yaw 0 = camera at the person's left side (the right leg is the far one).
+for (const [name, yaw, vis] of [['side view', 0, undefined], ['side view, far leg half hidden', 0, farHidden],
+  ['three-quarter view', 35, undefined], ['other side, far leg half hidden', 180, (n) => (n.startsWith('left') ? 0.35 : 0.95)]]) {
+  seed = 777 + yaw;
+  check(`mountain climbers 20 drives, ${name}`, run('mountain_climber', bodyFrames(climbCfg, drives(false), { seconds: 12, yaw, vis })), 20);
+}
+check('high knees standing up (not a plank): no climber reps',
+  run('mountain_climber', bodyFrames(climbCfg, drives(true), { seconds: 12, yaw: 0 })), 0);
+
+// Posture lapse mid-rep (pose glitch at the bottom of a dip / push-up): a
+// short one keeps the rep, a long one abandons only that rep.
+const lapse = (from, to) => laneFrames({ period: 4 }).map((f) => ({ ...f, posture: !(f.now >= from && f.now < to) }));
+check('push-up: posture misread 0.6 s at a rep bottom', run('pushup', lapse(14000, 14600)), 10);
+check('push-up: posture lost 1.8 s mid-rep (that rep only)', run('pushup', lapse(14000, 15800)), 9);
+check('push-up movement while standing (posture never right)',
+  run('pushup', laneFrames({ period: 4 }).map((f) => ({ ...f, posture: false }))), 0);
+
+// ---------------------------------------------------------------------------
+// Every tracker is complete: config, rule of the same kind, hold rule, coach
+// pose and steps; the plan library only points at trackers that exist, and
+// the backend's tracker list matches.
+console.log('\n--- tracker catalogue ---');
+{
+  const { EXERCISE_SIGNALS } = await imp('engine/exerciseSignals.js');
+  const { hasHoldRule } = await imp('engine/formCoach.js');
+  const { COACH_POSES, COACH_STEPS } = await imp('components/workout/coachRig.js');
+  const POSTURES = ['horizontal', 'lying', 'reclined', 'upright', 'hinged', 'pike', 'armsRaised', 'armsForward', 'armsOverhead', 'armsDown'];
+  const problems = [];
+  const ids = Object.keys(EXERCISE_SIGNALS);
+  for (const id of ids) {
+    const c = EXERCISE_SIGNALS[id];
+    const r = rules[id];
+    if (!r) { problems.push(`${id}: no ExerciseLogic rule`); continue; }
+    if ((r.type === 'hold') !== !!c.hold) problems.push(`${id}: rule type ${r.type} vs config hold ${!!c.hold}`);
+    if (c.hold && !hasHoldRule(id)) problems.push(`${id}: hold without a formCoach hold rule`);
+    if (!['fused', 'perSide', 'either'].includes(c.mode)) problems.push(`${id}: mode ${c.mode}`);
+    if (!c.cues?.length || !c.cues.some((q) => q.weight > 0)) problems.push(`${id}: no counting cue`);
+    for (const q of c.cues || []) {
+      if (!Number.isFinite(q.rest) || !Number.isFinite(q.work) || q.rest === q.work) problems.push(`${id}: cue rest/work ${q.rest}/${q.work}`);
+      if (!(q.weight >= 0)) problems.push(`${id}: cue weight ${q.weight}`);
+    }
+    if (c.posture && !POSTURES.includes(c.posture)) problems.push(`${id}: unknown posture ${c.posture}`);
+    if (!c.hold && !(c.minAmp > 0)) problems.push(`${id}: no minAmp`);
+    if (!COACH_POSES[id]) problems.push(`${id}: no coach pose`);
+    if (!COACH_STEPS[id]?.length) problems.push(`${id}: no coach steps`);
+  }
+  let backendChecked = 0;
+  const backend = path.join(src, '..', '..', 'backend');
+  if (fs.existsSync(backend)) {
+    const require = createRequire(import.meta.url);
+    const { EXERCISES } = require(path.join(backend, 'data', 'exerciseLibrary.js'));
+    for (const e of EXERCISES) {
+      if (e.cam && !EXERCISE_SIGNALS[e.cam]) problems.push(`library ${e.id}: cam ${e.cam} has no tracker`);
+      backendChecked += 1;
+    }
+    const warn = console.warn;
+    console.warn = () => {}; // the registry's own load-time notes (hand_detection) are not test output
+    const { exerciseRegistry } = require(path.join(backend, 'utils', 'exerciseRegistry.js'));
+    console.warn = warn;
+    for (const id of ids) {
+      const b = exerciseRegistry[id];
+      if (!b) { problems.push(`${id}: missing from the backend registry`); continue; }
+      if ((b.type === 'hold') !== (rules[id].type === 'hold')) problems.push(`${id}: backend type ${b.type}`);
+    }
+  }
+  const ok = problems.length === 0;
+  results.push(ok);
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${ids.length} trackers complete; ${backendChecked} library exercises point at real trackers${ok ? '' : '\n      ' + problems.join('\n      ')}`);
 }
 
 const passed = results.filter(Boolean).length;

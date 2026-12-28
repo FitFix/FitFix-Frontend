@@ -16,6 +16,7 @@
 // were poorly seen gets the same advice instead of "not deep enough".
 
 import { POSE_INDEX } from '../vision/landmarks.js';
+import { sidedName } from './exerciseSignals.js';
 
 const WINDOW_MS = 4000;     // look-back for the stalled check
 const KEEP_MS = 10000;      // history kept (rejected reps can be long)
@@ -28,8 +29,17 @@ const LOW_VIS = 0.6;        // a joint seen with less confidence is "hidden"
 const REJECT_LEAD_MS = 1000; // a rejected rep: also look this far before it started
 const REJECT_POOR_FRAC = 0.45; // measured: view-caused misses 0.45-0.6, others <= 0.35
 
-const PLURAL = { wrist: 'hands', elbow: 'elbows', shoulder: 'shoulders', hip: 'hips', knee: 'knees', ankle: 'feet' };
-const SINGULAR = { wrist: 'hand', elbow: 'elbow', shoulder: 'shoulder', hip: 'hip', knee: 'knee', ankle: 'foot' };
+const PLURAL = {
+  wrist: 'hands', elbow: 'elbows', shoulder: 'shoulders', hip: 'hips', knee: 'knees', ankle: 'feet',
+  heel: 'feet', foot_index: 'feet', nose: 'head'
+};
+const SINGULAR = {
+  wrist: 'hand', elbow: 'elbow', shoulder: 'shoulder', hip: 'hip', knee: 'knee', ankle: 'foot',
+  heel: 'foot', foot_index: 'foot', nose: 'face'
+};
+const outMessage = (joint) => (PLURAL[joint] === 'head'
+  ? 'Step back — your head is out of the frame'
+  : `Step back — your ${PLURAL[joint] || joint} are out of the frame`);
 
 const SIDES = ['left', 'right'];
 
@@ -40,7 +50,7 @@ function frameSide(pose, side, joints) {
   const pos = [];
   let visSum = 0;
   for (const j of joints) {
-    const p = pose.image?.[POSE_INDEX[`${side}_${j}`]];
+    const p = pose.image?.[POSE_INDEX[sidedName(side, j)]];
     if (!p) {
       low.push(j);
       pos.push(null);
@@ -99,6 +109,10 @@ export function createPlacementMonitor(config) {
     ? [...new Set([...config.cues[0].joints, ...config.cues.filter((c) => c.required).flatMap((c) => c.joints)])]
     : [];
   const perSide = enabled && config.mode === 'perSide';
+  // Arms or legs opening sideways are seen from the front, not the side.
+  const turnHint = enabled && config.view === 'front'
+    ? (joint) => `Face the camera so I can see your ${SINGULAR[joint] || joint}`
+    : (joint) => `Turn a little to the side so I can see your ${SINGULAR[joint] || joint}`;
   let frames = [];
   let since = null;        // when the current stretch in view began
   let lastRepAt = null;
@@ -187,8 +201,8 @@ export function createPlacementMonitor(config) {
       const { kind, joint } = r.advice;
       if (warning && warning.kind === kind && warning.joint === joint) return warning;
       warning = kind === 'out'
-        ? { message: `Step back — your ${PLURAL[joint] || joint} are out of the frame`, color: 'yellow', kind, joint }
-        : { message: `Turn a little to the side so I can see your ${SINGULAR[joint] || joint}`, color: 'yellow', kind, joint };
+        ? { message: outMessage(joint), color: 'yellow', kind, joint }
+        : { message: turnHint(joint), color: 'yellow', kind, joint };
       return warning;
     },
 
@@ -204,8 +218,13 @@ export function createPlacementMonitor(config) {
       const r = advise(list, side, minFrac, warning);
       if (!r || !r.advice) return null;
       const { kind, joint } = r.advice;
-      return kind === 'out'
-        ? `Your ${PLURAL[joint] || joint} left the frame on that rep — step back`
+      if (kind === 'out') {
+        return PLURAL[joint] === 'head'
+          ? 'Your head left the frame on that rep — step back'
+          : `Your ${PLURAL[joint] || joint} left the frame on that rep — step back`;
+      }
+      return config.view === 'front'
+        ? `I lost sight of your ${SINGULAR[joint] || joint} on that rep — face the camera`
         : `I lost sight of your ${SINGULAR[joint] || joint} on that rep — turn a little to the side`;
     }
   };

@@ -125,6 +125,65 @@ const lowest = (...xs) => {
   const v = xs.filter((x) => x != null);
   return v.length ? Math.min(...v) : null;
 };
+const highest = (...xs) => {
+  const v = xs.filter((x) => x != null);
+  return v.length ? Math.max(...v) : null;
+};
+
+/** 3D angle at `b` on one side (deg), or null when a joint isn't seen. */
+function sideAngle(pose, side, a, b, c) {
+  const n = [a, b, c].map((j) => `${side}_${j}`);
+  if (!seen(pose, ...n)) return null;
+  const [pa, pb, pc] = n.map((x) => wld(pose, x));
+  return pa && pb && pc ? angleAt(pa, pb, pc) : null;
+}
+/** The same angle on both sides: [left, right] (null where not seen). */
+const bothSides = (pose, a, b, c) => [sideAngle(pose, 'left', a, b, c), sideAngle(pose, 'right', a, b, c)];
+
+/**
+ * How far one foot is off the floor (m, world points): the height difference
+ * between the ankles. Standing on both feet reads ~0-0.03.
+ */
+function footLift(pose) {
+  if (!seen(pose, 'left_ankle', 'right_ankle')) return null;
+  const l = wld(pose, 'left_ankle');
+  const r = wld(pose, 'right_ankle');
+  return l && r ? Math.abs(l.y - r.y) : null;
+}
+
+/**
+ * Sideways distance between the feet along the hip line, in hip widths
+ * (world points): ~1 standing normally, ~0 with the feet in one line.
+ */
+function footLine(pose) {
+  const n = ['left_ankle', 'right_ankle', 'left_hip', 'right_hip'];
+  if (!seen(pose, ...n)) return null;
+  const [la, ra, lh, rh] = n.map((x) => wld(pose, x));
+  if (!la || !ra || !lh || !rh) return null;
+  const ax = [rh.x - lh.x, 0, rh.z - lh.z];
+  const w = Math.hypot(...ax);
+  if (w < 1e-4) return null;
+  return Math.abs(((ra.x - la.x) * ax[0] + (ra.z - la.z) * ax[2]) / w) / w;
+}
+
+/** Angle between the thighs (deg, world points): ~10 seated normally, 30+ legs crossed or opened. */
+function thighSpread(pose) {
+  const n = ['left_hip', 'left_knee', 'right_hip', 'right_knee'];
+  if (!seen(pose, ...n)) return null;
+  const [lh, lk, rh, rk] = n.map((x) => wld(pose, x));
+  if (!lh || !lk || !rh || !rk) return null;
+  const u = [lk.x - lh.x, lk.y - lh.y, lk.z - lh.z];
+  const v = [rk.x - rh.x, rk.y - rh.y, rk.z - rh.z];
+  const nu = Math.hypot(...u);
+  const nv = Math.hypot(...v);
+  if (!nu || !nv) return null;
+  return deg(Math.acos(Math.max(-1, Math.min(1, (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / (nu * nv)))));
+}
+
+/** Phase cues only: start, on the way, at the worked position, on the way back. */
+const phases = (rest, going, top, back) => ({ rest: fb(rest), going: fb(going), top: () => fb(top, GREEN), back: fb(back) });
+const HOLD = (message) => fb(message, GREEN);
+const NOT_YET = (message) => fb(message, YELLOW, false);
 
 // Per exercise: phase cues, and optional measure / fault / top / back /
 // verdict hooks. `rep` is scratch memory for the current rep.
@@ -228,10 +287,175 @@ const RULES = {
       if (m.hip < -0.045) return fb('Hips a bit high — lower slightly', YELLOW, true);
       return fb('Solid plank — hold it!', GREEN);
     }
+  },
+
+  // ------------------------------------------------- plan-library trackers
+  // Rep exercises: phase cues (the counter already rejects short, half and
+  // rushed reps). Holds: time counts only while the body is in the position
+  // (`p` = the hold cue's progress, see signalConfigs.js).
+  pushdown: phases('Push down until your arms are straight', 'Elbows pinned to your sides', 'Full lockout — squeeze!', 'Let it rise slowly to 90°'),
+  kickback: phases('Extend your arm straight back', 'Upper arm still — straighten', 'Squeeze the triceps!', 'Bend back to 90° slowly'),
+  overhead_extension: phases('Lower the weight behind your head', 'Elbows point up — lower', 'Good stretch — press up!', 'Straighten your arms overhead'),
+  skull_crusher: phases('Bend your elbows to lower the weight', 'Upper arms still — lower', 'Good depth — extend!', 'Press back up, arms straight'),
+  pike_pushup: phases('Lower your head toward the floor', 'Hips high — keep lowering', 'Great depth — push!', 'Press back up'),
+  face_pull: phases('Pull the rope to your face', 'Elbows high and wide', 'Squeeze your shoulder blades!', 'Arms out slowly'),
+  pull_apart: phases('Pull the band apart', 'Arms straight — pull wide', 'Squeeze your shoulder blades!', 'Hands back together slowly'),
+  reverse_fly: phases('Raise your arms out to the sides', 'Lead with your elbows', 'Squeeze your shoulder blades!', 'Lower slowly'),
+  prone_ytw: phases('Lift your arms off the floor', 'Thumbs up — lift', 'Hold the squeeze', 'Lower slowly'),
+  wall_pushup: phases('Bend your elbows — chest to the wall', 'Body straight — keep lowering', 'Push away!', 'Push back to straight arms'),
+  bench_press: phases('Lower the weight to your chest', 'Elbows at 45° — control it', 'Good depth — press!', 'Press up to straight arms'),
+  chest_press: phases('Press the handles forward', 'Drive forward — chest up', 'Full press!', 'Back to your chest slowly'),
+  chest_fly: phases('Bring your hands together', 'Hug a big tree — soft elbows', 'Squeeze your chest!', 'Open slowly — feel the stretch'),
+  floor_fly: phases('Open your arms out to the sides', 'Slight elbow bend — lower slowly', 'Arms down — squeeze up!', 'Squeeze your chest — hands together'),
+  dip: phases('Lower until your elbows reach 90°', 'Shoulders down — keep lowering', 'Good depth — push up!', 'Push up to straight arms'),
+  lat_pulldown: phases('Pull down to your upper chest', 'Elbows down to your ribs', 'Squeeze your lats!', 'Arms up slowly — full stretch'),
+  straight_arm_pulldown: phases('Sweep the bar down to your thighs', 'Arms straight — sweep down', 'Squeeze your lats!', 'Let the bar rise slowly'),
+  bent_row: phases('Row the weight to your hip', 'Elbow back — back flat', 'Squeeze your back!', 'Lower slowly — arm straight'),
+  seated_row: phases('Row the handle to your belly', 'Chest up — elbows back', 'Squeeze your shoulder blades!', 'Arms forward slowly'),
+  inverted_row: {
+    ...phases('Pull your chest to the bar', 'Body straight — pull', 'Chest to the bar!', 'Lower to straight arms'),
+    measure: (pose) => ({ hip: hipLine(pose) }),
+    fault: (m) => (m.hip != null && m.hip > 0.12 ? fb('Hips sagging — keep your body straight', YELLOW) : null)
+  },
+  leg_press: phases('Lower the sled — knees toward your chest', 'Knees in line with your toes', 'Good depth — push!', 'Press up — don\'t lock your knees'),
+  lateral_lunge: phases('Step wide and sit back into one hip', 'Sit back — chest up', 'Good depth — push back!', 'Push back to standing'),
+  step_up: phases('Step up onto the step', 'Drive through the front heel', 'Stand tall on top!', 'Step down with control'),
+  calf_raise: phases('Rise up onto your toes', 'Push through the big toe', 'Squeeze at the top!', 'Lower your heels slowly'),
+  single_leg_rdl: phases('Hinge forward on one leg', 'Back flat — reach the free leg back', 'Good hinge — stand up', 'Squeeze your glute to stand'),
+  glute_bridge: phases('Drive your hips up', 'Push through your heels', 'Squeeze your glutes!', 'Lower slowly'),
+  single_leg_bridge: phases('Drive your hips up', 'Hips level — push through the heel', 'Squeeze your glute!', 'Lower slowly'),
+  hip_abduction: phases('Move your leg out', 'Slow and controlled', 'Squeeze your glute!', 'Return slowly'),
+  lateral_walk: phases('Step sideways against the band', 'Stay low — knees out', 'Good step!', 'Bring the other foot in — keep tension'),
+  leg_curl: phases('Curl your heel toward your glutes', 'Squeeze your hamstrings', 'Full curl!', 'Straighten slowly'),
+  crunch: phases('Curl your shoulders off the floor', 'Ribs toward your hips', 'Squeeze your abs!', 'Lower slowly'),
+  curl_up: phases('Lift your head and shoulders slightly', 'Spine neutral — small lift', 'Hold it 8–10 s', 'Lower and relax'),
+  reverse_crunch: phases('Curl your hips off the floor', 'Knees toward your chest', 'Squeeze your abs!', 'Lower slowly — no swinging'),
+  leg_raise: phases('Raise your legs up', 'Lower back pressed down', 'Legs up — now lower slowly', 'Lower slowly — don\'t drop them'),
+  hanging_knee_raise: phases('Raise your knees toward your chest', 'No swinging — curl your hips', 'Squeeze your abs!', 'Lower slowly'),
+  cable_crunch: phases('Crunch your ribs to your hips', 'Hips stay still', 'Squeeze your abs!', 'Rise slowly'),
+  dead_bug: phases('Extend the opposite arm and leg', 'Lower back pressed down', 'Full reach — now return', 'Back to the start, then switch'),
+  bird_dog: phases('Reach one leg back, opposite arm forward', 'Hips level — reach long', 'Hold the reach!', 'Return slowly — switch sides'),
+  mountain_climber: phases('Drive your knees toward your chest', 'Hips low — keep driving', 'Keep the pace!', 'Switch legs'),
+  ab_wheel: phases('Roll out slowly', 'Flat back — reach forward', 'Pull back with your abs!', 'Roll back to your knees'),
+  pallof_press: phases('Press your hands straight out', 'Resist the twist', 'Hold it — no rotation', 'Back to your chest'),
+  woodchop: phases('Start high — chop down across your body', 'Rotate through your hips', 'Good chop!', 'Back up slowly'),
+  russian_twist: phases('Twist to one side', 'Rotate your chest, not just your arms', 'Good twist!', 'Now the other side'),
+  clock_reach: phases('Reach your free foot out', 'Stand tall on the standing leg', 'Light touch — come back', 'Back to the centre'),
+  cat_cow: phases('Round your back up, chin to chest', 'Move slowly with your breath', 'Now arch and look up', 'Arch slowly — look up'),
+  worlds_greatest: phases('Reach your arm to the sky', 'Rotate your chest open', 'Arm to the sky — hold!', 'Hand back down'),
+  open_book: phases('Open your top arm across', 'Follow your hand with your eyes', 'Hold the stretch', 'Close slowly'),
+  ankle_rock: phases('Drive your knee over your toes', 'Keep your heel down', 'Good — hold briefly', 'Back to the start'),
+
+  // Holds: green (counting) only in the position.
+  wall_sit: {
+    // p = knee bend (0 standing, 1 = 90 deg). Parallel ~0.9+.
+    hold: (m, p) => {
+      if (p == null) return fb('Slide down the wall', CYAN, false);
+      if (p >= 0.75) return HOLD('Thighs level — hold it!');
+      if (p >= 0.58) return fb('Slide a little lower — thighs level', YELLOW, true);
+      return NOT_YET('Slide down until your thighs are level');
+    }
+  },
+  side_plank: {
+    // p = body bend at the hips (0 straight, 1 = 150 deg). Clips: side planks
+    // 0.13-0.38; lying on the side propped on the elbow (hips on the floor,
+    // getting ready) 0.57-0.85, which must not count as holding.
+    hold: (m, p) => {
+      if (p == null) return fb('Get into a side plank', CYAN, false);
+      if (p <= 0.4) return HOLD('Straight line — hold it!');
+      if (p <= 0.5) return fb('Lift your hips a little', YELLOW, true);
+      return fb('Lift your hips off the floor — body straight', RED, false);
+    }
+  },
+  hollow_hold: {
+    // p = how high the feet are above the hips (1 = half a torso length).
+    hold: (m, p) => {
+      if (p == null) return fb('Lie on your back', CYAN, false);
+      if (p >= 0.3) return HOLD('Legs up, low back down — hold!');
+      return NOT_YET('Lift your legs and shoulders off the floor');
+    }
+  },
+  carry: {
+    // p = torso lean from vertical (1 = 30 deg).
+    hold: (m, p) => {
+      if (p == null) return fb('Stand tall with the weights', CYAN, false);
+      if (p <= 0.5) return HOLD('Walk tall — great posture!');
+      if (p <= 0.85) return fb('Don\'t lean — stand tall', YELLOW, true);
+      return fb('Stand up straight', RED, false);
+    }
+  },
+  single_leg_stand: {
+    measure: (pose) => ({ lift: footLift(pose) }),
+    // Measured standing on both feet: 0-0.03 m apart in height.
+    hold: (m) => {
+      if (m.lift == null) return fb('Show me your feet', CYAN, false);
+      if (m.lift >= 0.06) return HOLD('Balance — hold it!');
+      return NOT_YET('Lift one foot off the floor');
+    }
+  },
+  tandem_stance: {
+    measure: (pose) => ({ line: footLine(pose) }),
+    hold: (m) => {
+      if (m.line == null) return fb('Show me your feet', CYAN, false);
+      if (m.line <= 0.6) return HOLD('Heel to toe — steady!');
+      return NOT_YET('Put one foot right in front of the other');
+    }
+  },
+  hip_flexor_stretch: {
+    measure: (pose) => ({ hipExt: highest(...bothSides(pose, 'shoulder', 'hip', 'knee')) }),
+    // p = knee bend; half-kneeling bends both knees ~90 deg; the back leg's hip
+    // opens (shoulder-hip-knee) as the pelvis tucks.
+    hold: (m, p) => {
+      if (p == null) return fb('Half-kneel: one knee down', CYAN, false);
+      if (p < 0.55) return NOT_YET('Kneel on one knee, the other foot in front');
+      if (m.hipExt != null && m.hipExt < 140) return fb('Torso tall — tuck your pelvis', YELLOW, true);
+      return HOLD('Squeeze the back glute — hold');
+    }
+  },
+  childs_pose: {
+    // p = knee bend (kneeling upright bends the knees just as much, so the
+    // hip fold decides). Clips: the pose folds 36-44 deg; rising out of it
+    // passes 50 deg within half a second, kneeling upright reads 100+.
+    measure: (pose) => ({ fold: lowest(...bothSides(pose, 'shoulder', 'hip', 'knee')) }),
+    hold: (m, p) => {
+      if (p == null) return fb('Kneel down', CYAN, false);
+      if (p < 0.7) return NOT_YET('Sit back on your heels, arms long');
+      if (m.fold == null || m.fold <= 60) return HOLD('Breathe into your back');
+      return NOT_YET('Fold forward — chest toward your thighs, arms long');
+    }
+  },
+  hamstring_stretch: {
+    measure: (pose) => ({ knee: highest(...bothSides(pose, 'hip', 'knee', 'ankle')) }),
+    // p = hip fold (0 standing tall, 1 = 100 deg).
+    hold: (m, p) => {
+      if (p == null) return fb('Heel forward, leg straight', CYAN, false);
+      if (p < 0.35) return NOT_YET('Hinge forward with a flat back');
+      if (m.knee != null && m.knee < 150) return fb('Keep the front leg straight', YELLOW, true);
+      return HOLD('Feel the stretch — hold');
+    }
+  },
+  figure4_stretch: {
+    measure: (pose) => ({ spread: thighSpread(pose) }),
+    hold: (m, p) => {
+      if (p == null) return fb('Sit down', CYAN, false);
+      if (p < 0.6) return NOT_YET('Sit down, ankle on the opposite knee');
+      if (m.spread != null && m.spread < 25) return NOT_YET('Cross your ankle over the opposite knee');
+      return HOLD('Lean forward gently — hold');
+    }
+  },
+  doorway_stretch: {
+    measure: (pose) => ({ raise: armRaise(pose) }),
+    hold: (m) => {
+      if (m.raise == null) return fb('Show me your arms', CYAN, false);
+      if (m.raise >= 65) return HOLD('Step through gently — hold');
+      return NOT_YET('Forearm on the frame, elbow at shoulder height');
+    }
   }
 };
 
 export const hasFormCoach = (exerciseId) => !!RULES[exerciseId];
+/** Does this exercise have a hold rule (time counts only in position)? */
+export const hasHoldRule = (exerciseId) => typeof RULES[exerciseId]?.hold === 'function';
 
 /**
  * @param {string} exerciseId
@@ -256,10 +480,17 @@ export function createFormCoach(exerciseId) {
       verdictUntil = 0;
     },
 
+    /**
+     * @param {object} f
+     * @param {object} f.pose
+     * @param {number|null} f.progress  reps: the counter's clean progress;
+     *        holds: the hold cue's raw progress (null when not measured)
+     * @param {number} f.now
+     */
     update({ pose, progress, now }) {
       if (!rules) return null;
       const m = rules.measure ? rules.measure(pose) : {};
-      if (rules.hold) return rules.hold(m);
+      if (rules.hold) return rules.hold(m, progress ?? null);
       if (progress == null) return null;
       const p = progress;
 

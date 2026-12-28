@@ -18,10 +18,11 @@ class WorkoutService {
       .limit(50);
   }
 
-  async createSession(userId, exerciseId, reps, maxDepthAngle, avgSpeed) {
+  async createSession(userId, exerciseId, reps, maxDepthAngle, avgSpeed, exerciseName) {
     return await WorkoutSession.create({
       userId,
       exerciseId,
+      exerciseName,
       reps: Number(reps) || 0,
       maxDepthAngle,
       avgSpeed

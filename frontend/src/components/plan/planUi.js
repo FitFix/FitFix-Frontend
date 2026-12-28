@@ -113,3 +113,6 @@ export const fmtLitres = (ml) => `${Math.round(ml / 100) / 10} L`;
 export const prescription = (ex) => (ex.kind === 'cardio' ? ex.reps : `${ex.sets} × ${ex.reps}`);
 export const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 export const todayName = () => new Date().toLocaleDateString('en-US', { weekday: 'long' });
+
+/** Workout page for a plan exercise: its camera tracker, titled with the exercise's own name. */
+export const trackUrl = (ex) => `/workout/${ex.cameraId}?name=${encodeURIComponent(ex.name || '')}`;
